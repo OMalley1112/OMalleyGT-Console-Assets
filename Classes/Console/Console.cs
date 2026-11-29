@@ -1025,13 +1025,13 @@ public class Console : MonoBehaviour
 
     // Mahoraga's dharma wheel. On spawn the body rises out of the ground
     // and plants itself; from then on ONLY the wheel moves - it turns on
-    // its own and blurs into a burst when a player's hand lands on the
-    // figure, and the baked strike rings. The body itself never moves:
-    // no bow, no sway, just the wheel. Hit detection runs off renderer
-    // bounds locally on each client; a real hit broadcasts "mahoraga-hit"
-    // so every client spins and rings together. Runs on every client that
-    // receives the spawn, like MinosAnimate - only the pulse timestamps
-    // cross the wire.
+    // its own and, when a player's hand lands on the figure, cranks hard
+    // like the adaptation spin in the show while the baked strike rings.
+    // The body itself never moves: no bow, no sway, just the wheel. Hit
+    // detection runs off renderer bounds locally on each client; a real
+    // hit broadcasts "mahoraga-hit" so every client spins and rings
+    // together. Runs on every client that receives the spawn, like
+    // MinosAnimate - only the pulse timestamps cross the wire.
     private IEnumerator MahoragaAnimate(int id, GameObject target)
     {
         if (target == null)
@@ -1054,7 +1054,8 @@ public class Console : MonoBehaviour
         Renderer[] renderers = target.GetComponentsInChildren<Renderer>(true);
 
         float ringAngle = 0f;
-        float boost     = 0f;
+        float speed     = 54f;
+        float fastUntil = 0f;
         float lastPulse = 0f;
         float nextProbe = 0f;
         float lastRing  = -10f;
@@ -1098,8 +1099,8 @@ public class Console : MonoBehaviour
                 // cannot machine-gun the strike.
                 if (Time.time - lastRing > 0.25f)
                 {
-                    lastRing = Time.time;
-                    boost    = 900f;
+                    lastRing  = Time.time;
+                    fastUntil = Time.time + 2.5f;
 
                     if (strike != null)
                     {
@@ -1109,10 +1110,14 @@ public class Console : MonoBehaviour
                 }
             }
 
-            // Idle turn plus the decaying burst; MoveTowards keeps the
-            // burst easing smoothly back down to resting speed.
-            boost = Mathf.MoveTowards(boost, 0f, 700f * dt);
-            ringAngle += (54f + boost) * dt;
+            // Like the show: the wheel cranks at full speed while it is
+            // adapting - every hit extends that window - ramps up hard,
+            // then winds back down slowly to the resting turn instead of
+            // stopping dead.
+            float cruise = Time.time < fastUntil ? 1200f : 54f;
+
+            speed = Mathf.MoveTowards(speed, cruise, (cruise > speed ? 3000f : 320f) * dt);
+            ringAngle += speed * dt;
 
             if (ring != null)
                 ring.localRotation = ringBase * Quaternion.Euler(ringAngle, 0f, 0f);
