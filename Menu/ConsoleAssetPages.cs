@@ -3846,11 +3846,12 @@ public abstract class ConsoleAssetPages
     }
 
     // ---------------------------------------------------------------------
-    // Mahoraga: the JJK Eight-Handled Sword Divergent Sila standing four
-    // metres tall BEHIND you, turned to face you. Punch the body and the
-    // dharma wheel on its head spins up, it bows forward and the baked
-    // strike rings - the hit goes out as "mahoraga-hit" so every client
-    // spins, bows and rings together (see Console.MahoragaAnimate).
+    // Mahoraga: the JJK Eight-Handled Sword Divergent Sila. It rises out
+    // of the ground behind you when it spawns, turned to face you. From
+    // then on only the wheel moves: punch the body and the dharma wheel
+    // on its head spins up and the baked strike rings - the hit goes out
+    // as "mahoraga-hit" so every client spins and rings together (see
+    // Console.MahoragaAnimate).
     // ---------------------------------------------------------------------
 
     private const string MahoragaBundle = "mahoraga";

@@ -1023,13 +1023,15 @@ public class Console : MonoBehaviour
             model.localPosition = modelBase;
     }
 
-    // Mahoraga's dharma wheel. The wheel (ring bone) turns slowly on its
-    // own, blurs into a burst and the body bows forward - the "dap" - when
-    // a player's hand lands on the figure, and the baked strike rings.
-    // Hit detection runs off renderer bounds locally on each client; a
-    // real hit broadcasts "mahoraga-hit" so every client spins, bows and
-    // rings together. Runs on every client that receives the spawn, like
-    // MinosAnimate - only the pulse timestamps cross the wire.
+    // Mahoraga's dharma wheel. On spawn the body rises out of the ground
+    // and plants itself; from then on ONLY the wheel moves - it turns on
+    // its own and blurs into a burst when a player's hand lands on the
+    // figure, and the baked strike rings. The body itself never moves:
+    // no bow, no sway, just the wheel. Hit detection runs off renderer
+    // bounds locally on each client; a real hit broadcasts "mahoraga-hit"
+    // so every client spins and rings together. Runs on every client that
+    // receives the spawn, like MinosAnimate - only the pulse timestamps
+    // cross the wire.
     private IEnumerator MahoragaAnimate(int id, GameObject target)
     {
         if (target == null)
@@ -1047,20 +1049,41 @@ public class Console : MonoBehaviour
         if (ring == null)
             Log("Mahoraga: ring bone missing - the wheel will not turn");
 
-        Quaternion ringBase   = ring   != null ? ring.localRotation   : Quaternion.identity;
-        Quaternion holderBase = holder != null ? holder.localRotation : Quaternion.identity;
+        Quaternion ringBase = ring != null ? ring.localRotation : Quaternion.identity;
 
         Renderer[] renderers = target.GetComponentsInChildren<Renderer>(true);
 
         float ringAngle = 0f;
         float boost     = 0f;
-        float bow       = 0f;
         float lastPulse = 0f;
         float nextProbe = 0f;
         float lastRing  = -10f;
 
         bool leftInside  = false;
         bool rightInside = false;
+
+        // Rise out of the ground on spawn: the holder starts fully buried
+        // and eases up to its planted spot, so the figure erupts through
+        // the floor instead of popping in. Measured from the renderers
+        // once at rest, with a hard fallback if they are not ready yet.
+        Vector3 holderBasePos = holder != null ? holder.localPosition : Vector3.zero;
+        float   bury          = 4.3f;
+        float   riseT         = 0f;
+
+        if (renderers.Length > 0 && renderers[0] != null)
+        {
+            Bounds body = renderers[0].bounds;
+
+            for (int i = 1; i < renderers.Length; i++)
+                if (renderers[i] != null)
+                    body.Encapsulate(renderers[i].bounds);
+
+            if (body.size.y > 1f)
+                bury = body.size.y + 0.3f;
+        }
+
+        if (holder != null)
+            holder.localPosition = holderBasePos + Vector3.down * bury;
 
         while (target != null)
         {
@@ -1076,8 +1099,7 @@ public class Console : MonoBehaviour
                 if (Time.time - lastRing > 0.25f)
                 {
                     lastRing = Time.time;
-                    boost    = 780f;
-                    bow      = 1f;
+                    boost    = 900f;
 
                     if (strike != null)
                     {
@@ -1089,20 +1111,20 @@ public class Console : MonoBehaviour
 
             // Idle turn plus the decaying burst; MoveTowards keeps the
             // burst easing smoothly back down to resting speed.
-            boost = Mathf.MoveTowards(boost, 0f, 560f * dt);
-            ringAngle += (26f + boost) * dt;
+            boost = Mathf.MoveTowards(boost, 0f, 700f * dt);
+            ringAngle += (54f + boost) * dt;
 
             if (ring != null)
                 ring.localRotation = ringBase * Quaternion.Euler(ringAngle, 0f, 0f);
 
-            // The "dap": a bow from the feet that eases back up.
-            // sin envelope starts and ends at zero, so no snapping.
-            if (bow > 0f && holder != null)
+            // The rise: ease-out-back overshoots the floor slightly before
+            // settling, ending exactly at the resting spot.
+            if (riseT < 1f && holder != null)
             {
-                bow = Mathf.Max(0f, bow - dt * 2.6f);
+                riseT = Mathf.Min(1f, riseT + dt / 1.7f);
 
-                holder.localRotation =
-                        holderBase * Quaternion.Euler(-13f * Mathf.Sin(bow * Mathf.PI), 0f, 0f);
+                holder.localPosition =
+                        holderBasePos + Vector3.down * (bury * (1f - EaseOutBack(riseT)));
             }
 
             // Hands against the renderer bounds a few times a second.
@@ -1155,6 +1177,18 @@ public class Console : MonoBehaviour
 
             yield return null;
         }
+    }
+
+    // Ease-out-back: eases to 1 with a small overshoot past the target
+    // before settling (about 5% with c1 = 0.9) - the rise through the
+    // floor plants itself instead of stopping dead.
+    private static float EaseOutBack(float t)
+    {
+        const float c1 = 0.9f;
+        const float c3 = c1 + 1f;
+        float       u  = t - 1f;
+
+        return 1f + c3 * u * u * u + c1 * u * u;
     }
 
     // Depth-first child lookup by exact name; the asset trees are tiny.
