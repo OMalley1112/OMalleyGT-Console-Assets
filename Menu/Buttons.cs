@@ -1197,6 +1197,15 @@ public abstract class Buttons
 
             new()
             {
+                    buttonText    = "Mahoraga",
+                    enableMethod  = ConsoleAssetPages.SpawnMahoraga,
+                    disableMethod = ConsoleAssetPages.RemoveMahoraga,
+                    displayText   = ConsoleAssetPages.MahoragaDisplay,
+                    toolTip       = "Mahoraga stands behind you. Punch its body: the wheel on its head spins up and rings.",
+            },
+
+            new()
+            {
                     buttonText = "Return to Main",
                     method     = () => SetCategory("Main"),
                     mode       = ButtonMode.Action,

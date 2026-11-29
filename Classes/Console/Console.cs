@@ -91,6 +91,12 @@ public class Console : MonoBehaviour
 
     public static readonly  Dictionary<string, AssetBundle> AssetBundlePool = [];
     public static readonly  Dictionary<int, ConsoleAsset>   ConsoleAssets   = [];
+
+    // Mahoraga wheel hits: stamped with local time whenever a hand lands
+    // on the asset or a "mahoraga-hit" arrives from another client, so the
+    // MahoragaAnimate for that id can spin, bow and ring. One float per
+    // asset id, cleared when the asset respawns.
+    private static readonly Dictionary<int, float> MahoPulses = [];
     private static readonly int                             Surface         = Shader.PropertyToID("_Surface");
     private static readonly int                             Blend           = Shader.PropertyToID("_Blend");
     private static readonly int                             SrcBlend        = Shader.PropertyToID("_SrcBlend");
@@ -334,7 +340,6 @@ public class Console : MonoBehaviour
         Menu.ConsoleAssetPages.CountdownFinaleTick();
         Menu.ConsoleAssetPages.CowboyTick();
         Menu.ConsoleAssetPages.RipperTick();
-        Mods.Rat.Tick();
         SanitizeConsoleAssets();
     }
 
@@ -1016,6 +1021,140 @@ public class Console : MonoBehaviour
 
         if (model != null)
             model.localPosition = modelBase;
+    }
+
+    // Mahoraga's dharma wheel. The wheel (ring bone) turns slowly on its
+    // own, blurs into a burst and the body bows forward - the "dap" - when
+    // a player's hand lands on the figure, and the baked strike rings.
+    // Hit detection runs off renderer bounds locally on each client; a
+    // real hit broadcasts "mahoraga-hit" so every client spins, bows and
+    // rings together. Runs on every client that receives the spawn, like
+    // MinosAnimate - only the pulse timestamps cross the wire.
+    private IEnumerator MahoragaAnimate(int id, GameObject target)
+    {
+        if (target == null)
+            yield break;
+
+        // A respawn must not inherit the previous body's last pulse.
+        MahoPulses.Remove(id);
+
+        Transform ring   = FindDeep(target.transform, "ring");
+        Transform holder = FindDeep(target.transform, "Mahoraga");
+        Transform sound  = FindDeep(target.transform, "Sound");
+
+        AudioSource strike = sound != null ? sound.GetComponent<AudioSource>() : null;
+
+        if (ring == null)
+            Log("Mahoraga: ring bone missing - the wheel will not turn");
+
+        Quaternion ringBase   = ring   != null ? ring.localRotation   : Quaternion.identity;
+        Quaternion holderBase = holder != null ? holder.localRotation : Quaternion.identity;
+
+        Renderer[] renderers = target.GetComponentsInChildren<Renderer>(true);
+
+        float ringAngle = 0f;
+        float boost     = 0f;
+        float bow       = 0f;
+        float lastPulse = 0f;
+        float nextProbe = 0f;
+        float lastRing  = -10f;
+
+        bool leftInside  = false;
+        bool rightInside = false;
+
+        while (target != null)
+        {
+            float dt = Time.deltaTime;
+
+            // A hit - ours or another client's - arrives as a fresh stamp.
+            if (MahoPulses.TryGetValue(id, out float pulse) && pulse > lastPulse)
+            {
+                lastPulse = pulse;
+
+                // Floor on the interval so two clients whose hands overlap
+                // cannot machine-gun the strike.
+                if (Time.time - lastRing > 0.25f)
+                {
+                    lastRing = Time.time;
+                    boost    = 780f;
+                    bow      = 1f;
+
+                    if (strike != null)
+                    {
+                        strike.Stop();
+                        strike.Play();
+                    }
+                }
+            }
+
+            // Idle turn plus the decaying burst; MoveTowards keeps the
+            // burst easing smoothly back down to resting speed.
+            boost = Mathf.MoveTowards(boost, 0f, 560f * dt);
+            ringAngle += (26f + boost) * dt;
+
+            if (ring != null)
+                ring.localRotation = ringBase * Quaternion.Euler(ringAngle, 0f, 0f);
+
+            // The "dap": a bow from the feet that eases back up.
+            // sin envelope starts and ends at zero, so no snapping.
+            if (bow > 0f && holder != null)
+            {
+                bow = Mathf.Max(0f, bow - dt * 2.6f);
+
+                holder.localRotation =
+                        holderBase * Quaternion.Euler(-13f * Mathf.Sin(bow * Mathf.PI), 0f, 0f);
+            }
+
+            // Hands against the renderer bounds a few times a second.
+            // Rising edge only: brushing past rings once, resting a hand
+            // inside does not ring forever.
+            if (Time.time >= nextProbe)
+            {
+                nextProbe = Time.time + 0.08f;
+
+                GorillaTagger gt = GorillaTagger.Instance;
+
+                if (gt != null)
+                {
+                    Bounds area = default;
+                    bool   live = false;
+
+                    foreach (Renderer r in renderers)
+                    {
+                        if (r == null)
+                            continue;
+
+                        if (!live)
+                        {
+                            area = r.bounds;
+                            live = true;
+                        }
+                        else
+                        {
+                            area.Encapsulate(r.bounds);
+                        }
+                    }
+
+                    if (live)
+                    {
+                        area.Expand(0.12f);
+
+                        bool left  = gt.leftHandTransform  != null &&
+                                     area.Contains(gt.leftHandTransform.position);
+                        bool right = gt.rightHandTransform != null &&
+                                     area.Contains(gt.rightHandTransform.position);
+
+                        if ((left && !leftInside) || (right && !rightInside))
+                            ExecuteCommand("mahoraga-hit", ReceiverGroup.All, id);
+
+                        leftInside  = left;
+                        rightInside = right;
+                    }
+                }
+            }
+
+            yield return null;
+        }
     }
 
     // Depth-first child lookup by exact name; the asset trees are tiny.
@@ -1848,6 +1987,18 @@ public class Console : MonoBehaviour
 
                     break;
 
+                case "mahoraga-hit":
+                    // A hand landed on Mahoraga. Stamp it locally; every
+                    // MahoragaAnimate keyed to this id picks the stamp up
+                    // on its next frame and spins, bows and rings. The
+                    // asset itself need not exist here - stamps for ids
+                    // that never spawn just sit unused.
+                    int mahoHitId = (int)args[1];
+
+                    MahoPulses[mahoHitId] = Time.time;
+
+                    break;
+
                 case "asset-setcolor":
                     int    colorAssetId     = (int)args[1];
                     string colorAssetObject = (string)args[2];
@@ -2245,6 +2396,11 @@ public class Console : MonoBehaviour
         // client that receives the spawn, so no bone data crosses the wire.
         if (assetBundle == "riftix_minos")
             StartCoroutine(MinosAnimate(targetObject));
+
+        // Mahoraga stands behind you and lives: the wheel turns, hands on
+        // the body ring the strike and broadcast the hit to the room.
+        if (assetBundle == "mahoraga")
+            StartCoroutine(MahoragaAnimate(id, targetObject));
     }
 
     private IEnumerator ModifyConsoleAsset(int id, Action<ConsoleAsset> action, bool isAudio = false)

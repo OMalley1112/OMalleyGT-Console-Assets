@@ -3846,6 +3846,130 @@ public abstract class ConsoleAssetPages
     }
 
     // ---------------------------------------------------------------------
+    // Mahoraga: the JJK Eight-Handled Sword Divergent Sila standing four
+    // metres tall BEHIND you, turned to face you. Punch the body and the
+    // dharma wheel on its head spins up, it bows forward and the baked
+    // strike rings - the hit goes out as "mahoraga-hit" so every client
+    // spins, bows and rings together (see Console.MahoragaAnimate).
+    // ---------------------------------------------------------------------
+
+    private const string MahoragaBundle = "mahoraga";
+    private const string MahoragaAsset  = "MahoragaRiftix";
+
+    private static int mahoragaAssetId = -1;
+
+    public static string MahoragaDisplay()
+    {
+        ButtonInfo button = Buttons.GetIndex("Mahoraga");
+
+        return
+                $"Mahoraga: {(button != null && button.enabled
+                                   ? "<color=green>ON</color>"
+                                   : "<color=red>OFF</color>")}";
+    }
+
+    public static void SpawnMahoraga()
+    {
+        if (!CanSpawn(out string reason))
+        {
+            // Saved switch states replay at startup before a room exists;
+            // a real press gets the refusal reason.
+            SetSwitchOff("Mahoraga");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification(reason);
+
+            return;
+        }
+
+        VRRig     localRig = VRRig.LocalRig;
+        Transform head     = localRig != null && localRig.head != null && localRig.head.rigTarget != null
+                                     ? localRig.head.rigTarget.transform
+                                     : null;
+
+        if (head == null)
+        {
+            SetSwitchOff("Mahoraga");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification("Could not find your head - try again inside a room.");
+
+            return;
+        }
+
+        Vector3 forward = head.forward;
+        forward.y = 0f;
+
+        if (forward.sqrMagnitude < 0.0001f)
+            forward = Vector3.forward;
+
+        forward.Normalize();
+
+        // Three metres BEHIND you, standing on whatever is under that spot.
+        Vector3 behind = head.position - forward * SpawnDistance;
+
+        Vector3 position = behind;
+
+        if (Physics.Raycast(behind, Vector3.down, out RaycastHit hit, 12f))
+            position.y = hit.point.y;
+        else
+            position.y = head.position.y - 1f;
+
+        // Turn it to face you - spin around and it is looking right at
+        // you the way the reference poses it.
+        Vector3 toPlayer = head.position - position;
+        toPlayer.y = 0f;
+
+        if (toPlayer.sqrMagnitude < 0.0001f)
+            toPlayer = forward;
+
+        toPlayer.Normalize();
+
+        Quaternion rotation = Quaternion.LookRotation(toPlayer);
+
+        mahoragaAssetId = GTConsole.GetFreeAssetID();
+
+        // Spawn first; every command after it waits for the asset to
+        // exist (Console gives each one up to ten seconds). No sound
+        // rides the spawn - the strike only plays when a hand lands.
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, MahoragaBundle, MahoragaAsset, mahoragaAssetId);
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, mahoragaAssetId);
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, mahoragaAssetId, position);
+        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, mahoragaAssetId, rotation);
+
+        NotifiLib.SendNotification("Mahoraga.");
+
+        CoroutineManager.Instance.StartCoroutine(ResendMahoraga());
+    }
+
+    public static void RemoveMahoraga()
+    {
+        if (Alive(mahoragaAssetId))
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, mahoragaAssetId);
+
+        mahoragaAssetId = -1;
+    }
+
+    // Re-send the placement at twelve seconds for anyone still pulling
+    // the bundle (1.5 MB of mesh plus the 4K atlas). The strike is left
+    // out: it is a hit reaction, not ambience.
+    private static IEnumerator ResendMahoraga()
+    {
+        int id = mahoragaAssetId;
+
+        yield return new WaitForSeconds(12f);
+
+        if (id < 0 || mahoragaAssetId != id || !Alive(id))
+            yield break;
+
+        Transform body = GTConsole.ConsoleAssets[id].AssetObject.transform;
+
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, id);
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, id, body.position);
+        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, id, body.rotation);
+    }
+
+    // ---------------------------------------------------------------------
     // King Minos: the ultrakill boss standing three metres in front of
     // you, playing his song under a beam of light. The bundle is this
     // repo's bundles/riftix_minos (NOT "minos": Seralyth's ServerData
