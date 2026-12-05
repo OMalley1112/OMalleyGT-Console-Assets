@@ -1206,6 +1206,59 @@ public abstract class Buttons
 
             new()
             {
+                    buttonText    = "Tornado",
+                    enableMethod  = ConsoleAssetPages.SpawnTornado,
+                    disableMethod = ConsoleAssetPages.RemoveTornado,
+                    displayText   = ConsoleAssetPages.TornadoDisplay,
+                    toolTip       = "A fire tornado plants itself behind you, spins and slow-roams the map - and pulls you in if you get close.",
+            },
+
+            new()
+            {
+                    buttonText    = "2026 Peak",
+                    enableMethod  = ConsoleAssetPages.SpawnPeak,
+                    disableMethod = ConsoleAssetPages.RemovePeak,
+                    displayText   = ConsoleAssetPages.PeakDisplay,
+                    toolTip       = "A portrait screen streams the 2026 Peak song with sixteen poster cards orbiting it. Fades out slowly when you turn it off.",
+            },
+
+            new()
+            {
+                    buttonText    = "Wendigo",
+                    enableMethod  = ConsoleAssetPages.SpawnWendigo,
+                    disableMethod = ConsoleAssetPages.RemoveWendigo,
+                    displayText   = ConsoleAssetPages.WendigoDisplay,
+                    toolTip       = "A wendigo stands three metres in front of you, faces you and cycles idle, walk, run and chase on its own.",
+            },
+
+            new()
+            {
+                    buttonText    = "Demon Domain",
+                    enableMethod  = ConsoleAssetPages.SpawnDomain,
+                    disableMethod = ConsoleAssetPages.RemoveDomain,
+                    displayText   = ConsoleAssetPages.DomainDisplay,
+                    toolTip       = "A red-black demon arena ahead of you: spinning sigil, obsidian pillars, ember light. Steps you inside, fits devil horns on your head and a crucible in your left hand, calls a wendigo bodyguard to the ring and turns your rig black with white eyes.",
+            },
+
+            new()
+            {
+                    buttonText      = "Summon Target",
+                    mode            = ButtonMode.Incremental,
+                    incrementMethod = ConsoleAssetPages.SummonTargetNext,
+                    displayText     = ConsoleAssetPages.SummonTargetDisplay,
+                    toolTip         = "Who gets pulled into the Demon Domain: tap to cycle through the players in the room.",
+            },
+
+            new()
+            {
+                    buttonText = "Summon to Domain",
+                    mode       = ButtonMode.Action,
+                    method     = ConsoleAssetPages.SummonToDomain,
+                    toolTip    = "Teleports the picked player into the middle of your Demon Domain - their rig is left untouched.",
+            },
+
+            new()
+            {
                     buttonText = "Return to Main",
                     method     = () => SetCategory("Main"),
                     mode       = ButtonMode.Action,

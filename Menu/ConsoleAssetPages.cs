@@ -3971,6 +3971,236 @@ public abstract class ConsoleAssetPages
     }
 
     // ---------------------------------------------------------------------
+    // Tornado: the stylized fire column from this repo's bundles/tornado
+    // (see BuildTornadoBundle2022.cs). It plants itself three metres
+    // behind you, spins its whole body and then slow-roams the map on its
+    // own, raycast onto the ground as it goes so it never floats or
+    // sinks. Only the client that spawned it walks it and only that
+    // client's own player gets pulled in - everyone else smooth-follows
+    // the "tornado-sync" snapshots (see Console.TornadoAnimate).
+    // ---------------------------------------------------------------------
+
+    private const string TornadoBundle = "tornado";
+    private const string TornadoAsset  = "TornadoRiftix";
+
+    private static int tornadoAssetId = -1;
+
+    // Ids this client spawned itself. Console.TornadoAnimate asks for
+    // this before it simulates anything, so a column somebody else
+    // dropped in the room is only ever watched - never walked, and never
+    // allowed to drag the local player across the map.
+    private static readonly HashSet<int> tornadoOwned = [];
+
+    public static bool OwnsTornado(int assetId) => tornadoOwned.Contains(assetId);
+
+    public static string TornadoDisplay()
+    {
+        ButtonInfo button = Buttons.GetIndex("Tornado");
+
+        return
+                $"Tornado: {(button != null && button.enabled
+                                  ? "<color=green>ON</color>"
+                                  : "<color=red>OFF</color>")}";
+    }
+
+    public static void SpawnTornado()
+    {
+        if (!CanSpawn(out string reason))
+        {
+            SetSwitchOff("Tornado");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification(reason);
+
+            return;
+        }
+
+        VRRig     localRig = VRRig.LocalRig;
+        Transform head     = localRig != null && localRig.head != null && localRig.head.rigTarget != null
+                                 ? localRig.head.rigTarget.transform
+                                 : null;
+
+        if (head == null)
+        {
+            SetSwitchOff("Tornado");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification("Could not find your head - try again inside a room.");
+
+            return;
+        }
+
+        Vector3 forward = head.forward;
+        forward.y = 0f;
+
+        if (forward.sqrMagnitude < 0.0001f)
+            forward = Vector3.forward;
+
+        forward.Normalize();
+
+        // Three metres behind you with its foot on whatever is under that
+        // spot - the bundle's pivot is already at the base of the column.
+        Vector3 behind   = head.position - forward * SpawnDistance;
+        Vector3 position = behind;
+
+        if (Physics.Raycast(behind, Vector3.down, out RaycastHit hit, 20f))
+            position.y = hit.point.y;
+        else
+            position.y = head.position.y - 2f;
+
+        Vector3 toPlayer = head.position - position;
+        toPlayer.y = 0f;
+
+        if (toPlayer.sqrMagnitude < 0.0001f)
+            toPlayer = forward;
+
+        toPlayer.Normalize();
+
+        Quaternion rotation = Quaternion.LookRotation(toPlayer);
+
+        tornadoAssetId = GTConsole.GetFreeAssetID();
+        tornadoOwned.Add(tornadoAssetId);
+
+        // Spawn first; every command after it waits for the asset to
+        // exist (Console gives each one up to ten seconds).
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, TornadoBundle, TornadoAsset, tornadoAssetId);
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, tornadoAssetId);
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, tornadoAssetId, position);
+        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, tornadoAssetId, rotation);
+
+        NotifiLib.SendNotification("Tornado.");
+
+        CoroutineManager.Instance.StartCoroutine(ResendTornado());
+    }
+
+    public static void RemoveTornado()
+    {
+        if (Alive(tornadoAssetId))
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, tornadoAssetId);
+
+        tornadoOwned.Remove(tornadoAssetId);
+        tornadoAssetId = -1;
+    }
+
+    // Re-send the placement at eight seconds for anyone still pulling the
+    // bundle. The roam is left out: it starts from wherever the column
+    // actually is on each client.
+    private static IEnumerator ResendTornado()
+    {
+        int id = tornadoAssetId;
+
+        yield return new WaitForSeconds(8f);
+
+        if (id < 0 || tornadoAssetId != id || !Alive(id))
+            yield break;
+
+        Transform body = GTConsole.ConsoleAssets[id].AssetObject.transform;
+
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, id);
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, id, body.position);
+        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, id, body.rotation);
+    }
+
+    // ---------------------------------------------------------------------
+    // Wendigo: bundles/wendigo - a wendigo plants itself three metres
+    // in front of you, faces you and cycles idle -> walk -> run ->
+    // chase on its own. The whole cycle is baked into the bundle's
+    // AnimatorController (no parameters: each state hands over to the
+    // next when its clip runs out), so there is nothing to sync - every
+    // client that receives the spawn just watches the same loop.
+    // ---------------------------------------------------------------------
+
+    private const string WendigoBundle = "wendigo";
+    private const string WendigoAsset  = "Wendigo";
+
+    private static int wendigoAssetId = -1;
+
+    public static string WendigoDisplay()
+    {
+        ButtonInfo button = Buttons.GetIndex("Wendigo");
+
+        return
+                $"Wendigo: {(button != null && button.enabled
+                                  ? "<color=green>ON</color>"
+                                  : "<color=red>OFF</color>")}";
+    }
+
+    public static void SpawnWendigo()
+    {
+        if (!CanSpawn(out string reason))
+        {
+            SetSwitchOff("Wendigo");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification(reason);
+
+            return;
+        }
+
+        VRRig     localRig = VRRig.LocalRig;
+        Transform head     = localRig != null && localRig.head != null && localRig.head.rigTarget != null
+                                 ? localRig.head.rigTarget.transform
+                                 : null;
+
+        if (head == null)
+        {
+            SetSwitchOff("Wendigo");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification("Could not find your head - try again inside a room.");
+
+            return;
+        }
+
+        Vector3 forward = head.forward;
+        forward.y = 0f;
+
+        if (forward.sqrMagnitude < 0.0001f)
+            forward = Vector3.forward;
+
+        forward.Normalize();
+
+        // Three metres in front of you so it stalks toward your face,
+        // standing on whatever is under that spot.
+        Vector3 ahead    = head.position + forward * SpawnDistance;
+        Vector3 position = ahead;
+
+        if (Physics.Raycast(ahead, Vector3.down, out RaycastHit hit, 20f))
+            position.y = hit.point.y;
+        else
+            position.y = head.position.y - 2f;
+
+        Vector3 toPlayer = head.position - position;
+        toPlayer.y = 0f;
+
+        if (toPlayer.sqrMagnitude < 0.0001f)
+            toPlayer = forward;
+
+        toPlayer.Normalize();
+
+        Quaternion rotation = Quaternion.LookRotation(toPlayer);
+
+        wendigoAssetId = GTConsole.GetFreeAssetID();
+
+        // Spawn first; every command after it waits for the asset to
+        // exist (Console gives each one up to ten seconds).
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, WendigoBundle, WendigoAsset, wendigoAssetId);
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, wendigoAssetId);
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, wendigoAssetId, position);
+        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, wendigoAssetId, rotation);
+
+        NotifiLib.SendNotification("Wendigo.");
+    }
+
+    public static void RemoveWendigo()
+    {
+        if (Alive(wendigoAssetId))
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, wendigoAssetId);
+
+        wendigoAssetId = -1;
+    }
+
+    // ---------------------------------------------------------------------
     // King Minos: the ultrakill boss standing three metres in front of
     // you, playing his song under a beam of light. The bundle is this
     // repo's bundles/riftix_minos (NOT "minos": Seralyth's ServerData
@@ -6555,6 +6785,184 @@ public abstract class ConsoleAssetPages
     }
 
     // ---------------------------------------------------------------------
+    // 2026 Peak: the portrait screen that streams media/peak2026.mp4
+    // straight off raw.githubusercontent (the same proven path as park.mp4
+    // - no redirect hop and Range answered, which is what Unity's
+    // VideoPlayer streams best), sixteen poster cards orbiting the frame,
+    // the peak logo floating above and behind the ring, and a slow fade
+    // out when the switch goes off. Built by Assets/Build Peak Bundle in
+    // the 6000.2.9f1 bundle project and committed to this repo under
+    // bundles/peak2026 (ServerData has no room for it, so Console falls
+    // back to RiftixAssetsURL). All the motion lives in Console.PeakAnimate
+    // on every client - pure functions of time, nothing on the wire - and
+    // the fade here only raises the flag that coroutine watches: the
+    // asset-destroy goes out when the fade has finished, so the room sees
+    // the whole fade rather than a pop.
+    // ---------------------------------------------------------------------
+
+    private const string PeakBundle       = "peak2026";
+    private const string PeakAsset        = "PeakRiftix";
+    private const string PeakScreenChild  = "Screen";
+
+    // The song and video in one file, encoded as peak2026.mp4 in this
+    // menu's public repo: HE-AACv2 stereo under an h264 portrait picture,
+    // played through the screen's Direct-mode audio so no AudioSource
+    // hangs off the quad.
+    private const string PeakVideoUrl =
+            "https://raw.githubusercontent.com/OMalley1112/RIFTIX-Menu/main/media/peak2026.mp4";
+
+    // Built at real size (0.96 x 1.44 m screen, 1 m card ring), so the
+    // spawn only has to place it - scale stays one.
+    private static readonly Vector3 PeakScale = new(1f, 1f, 1f);
+
+    // The live copy (switch ON) and, separately, the copy waiting out its
+    // fade (switch OFF): a press during the fade has to take the old one
+    // down at once rather than let two peaks share the frame.
+    private static int peakAssetId = -1;
+    private static int peakOldId   = -1;
+
+    // Raised by RemovePeak and watched by Console.PeakAnimate, which runs
+    // on every client - this static is only ever set on the client that
+    // pressed the button, so only that copy fades.
+    public static bool PeakFadeRequested;
+
+    public static string PeakDisplay()
+    {
+        ButtonInfo button = Buttons.GetIndex("2026 Peak");
+
+        return
+                $"2026 Peak: {(button != null && button.enabled
+                                    ? "<color=green>ON</color>"
+                                    : "<color=red>OFF</color>")}";
+    }
+
+    public static void SpawnPeak()
+    {
+        if (!CanSpawn(out string reason))
+        {
+            // Saved switch states replay at startup before a room exists;
+            // a real press gets the refusal reason.
+            SetSwitchOff("2026 Peak");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification(reason);
+
+            return;
+        }
+
+        // A copy still fading out: take it down at once. Its id cannot
+        // collide with the new one, because the old object is still
+        // alive and GetFreeAssetID will not hand its id back.
+        if (PeakFadeRequested && peakOldId >= 0 && Alive(peakOldId))
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, peakOldId);
+
+        peakOldId         = -1;
+        PeakFadeRequested = false;
+
+        VRRig     localRig = VRRig.LocalRig;
+        Transform head     = localRig != null && localRig.head != null && localRig.head.rigTarget != null
+                                     ? localRig.head.rigTarget.transform
+                                     : null;
+
+        if (head == null)
+        {
+            SetSwitchOff("2026 Peak");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification("Could not find your head - try again inside a room.");
+
+            return;
+        }
+
+        // Same pose as the TikTok picture: SpawnDistance metres ahead of
+        // you at eye height, turned to face you (see SpawnPicture for why
+        // plain LookRotation back at your head is the whole orientation).
+        Vector3 forward = head.forward;
+        forward.y = 0f;
+
+        if (forward.sqrMagnitude < 0.0001f)
+            forward = Vector3.forward;
+
+        forward.Normalize();
+
+        Vector3 position = head.position + forward * SpawnDistance;
+
+        Vector3 toPlayer = head.position - position;
+        toPlayer.y = 0f;
+
+        if (toPlayer.sqrMagnitude < 0.0001f)
+            toPlayer = -forward;
+
+        toPlayer.Normalize();
+
+        Quaternion rotation = Quaternion.LookRotation(toPlayer);
+
+        peakAssetId = GTConsole.GetFreeAssetID();
+
+        // Spawn first; every command after it waits for the asset to exist
+        // (Console gives each one up to ten seconds), so the screen is in
+        // place before the video command lands on it.
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, PeakBundle, PeakAsset, peakAssetId);
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, peakAssetId, position);
+        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, peakAssetId, rotation);
+        GTConsole.ExecuteCommand("asset-setscale", ReceiverGroup.All, peakAssetId, PeakScale);
+        GTConsole.ExecuteCommand("asset-setvideo", ReceiverGroup.All, peakAssetId, PeakScreenChild,
+                PeakVideoUrl);
+
+        NotifiLib.SendNotification("2026 Peak is up.");
+
+        CoroutineManager.Instance.StartCoroutine(ResendPeak());
+    }
+
+    public static void RemovePeak()
+    {
+        int id = peakAssetId;
+
+        peakAssetId = -1;
+
+        if (!Alive(id))
+            return;
+
+        // Hand the copy to Console.PeakAnimate: its loop sees the flag,
+        // fades every renderer out through _BaseColor alpha over a couple
+        // of seconds and only then sends asset-destroy.
+        peakOldId         = id;
+        PeakFadeRequested = true;
+    }
+
+    // Called by Console.PeakAnimate once the fade has run (or the copy
+    // was torn down early): forget the fading id and lower the flag so
+    // the next spawn starts clean.
+    public static void PeakFadeDone(int assetId)
+    {
+        if (peakOldId == assetId)
+            peakOldId = -1;
+
+        PeakFadeRequested = false;
+    }
+
+    // Anyone still downloading the bundle when the spawn went out would
+    // drop the follow-ups (Console waits ten seconds per asset), so
+    // re-send everything once everyone has had twelve seconds to catch
+    // up. SetVideoURL skips a clip that is already playing, so the song
+    // does not restart on this pass.
+    private static IEnumerator ResendPeak()
+    {
+        yield return new WaitForSeconds(12f);
+
+        if (!Alive(peakAssetId))
+            yield break;
+
+        Transform peak = GTConsole.ConsoleAssets[peakAssetId].AssetObject.transform;
+
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, peakAssetId, peak.position);
+        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, peakAssetId, peak.rotation);
+        GTConsole.ExecuteCommand("asset-setscale", ReceiverGroup.All, peakAssetId, PeakScale);
+        GTConsole.ExecuteCommand("asset-setvideo", ReceiverGroup.All, peakAssetId, PeakScreenChild,
+                PeakVideoUrl);
+    }
+
+    // ---------------------------------------------------------------------
     // Cats: the two lowpoly cats from the asset template project - one
     // spinning on your left hand, one spinning on your head - with the
     // song baked into the head cat's looping AudioSource. Built by
@@ -7133,6 +7541,10 @@ public abstract class ConsoleAssetPages
         SetSwitchOff("Ripper");
         SetSwitchOff("Dummy");
         SetSwitchOff("Countdown");
+        SetSwitchOff("Tornado");
+        SetSwitchOff("2026 Peak");
+        SetSwitchOff("Wendigo");
+        SetSwitchOff("Demon Domain");
 
         pictureAssetId    = -1;
         hammerAssetId     = -1;
@@ -7143,6 +7555,32 @@ public abstract class ConsoleAssetPages
         minosAssetId      = -1;
         catHandAssetId    = -1;
         catHeadAssetId    = -1;
+
+        // The Peak's fade is a local show hung on a copy the room just
+        // took with it: drop both ids and lower the flag so a fade still
+        // mid-run stops instead of trying to destroy a dead asset.
+        peakAssetId         = -1;
+        peakOldId           = -1;
+        PeakFadeRequested   = false;
+
+        // The tornado's roam only means something while its room does:
+        // drop the id and forget which columns this client was allowed to
+        // walk, or the next room starts with a phantom owner.
+        tornadoAssetId = -1;
+        tornadoOwned.Clear();
+
+        // The wendigo is equally room-bound: its id goes with the room
+        // that held the asset.
+        wendigoAssetId = -1;
+
+        // The domain's four assets live in the room too; the black paint
+        // on this client's rig does not, so it goes back up here.
+        domainEpoch++;
+        domainArenaId = -1;
+        domainHornsId = -1;
+        domainSwordId = -1;
+        domainGuardId = -1;
+        DomainRestoreRig();
 
         // The room going away takes the hat and the gun with it, so the
         // bullet and the flash go too - and any rig this client was
@@ -8157,6 +8595,703 @@ public abstract class ConsoleAssetPages
             }
         }
         catch { }
+    }
+
+    // ---------------------------------------------------------------------
+    // Demon Domain: the red/black arena from the "Demon Scarlet" video. A
+    // black floor with a glowing red rim, a sigil eye spinning in the
+    // middle, six obsidian pillars carrying red orbs, a pulsing red heart
+    // light and embers climbing out of the stone. Pressing it plants the
+    // arena five metres ahead, steps you into the middle of it, fits devil
+    // horns onto your crown and a crucible sword into your left palm, calls
+    // a wendigo bodyguard out to the ring and paints your own rig black
+    // with white eyes - repainted every couple of seconds, because the game
+    // re-syncs rig materials under it. The arena, the horns and the sword
+    // share one bundle, so their spawns go out in turn: two asset-spawns
+    // from one bundle in flight at once get the second copy rejected. The
+    // summon pair below pulls a picked player into the ring with the
+    // admin-only "tp" - only your own rig is ever repainted, theirs is
+    // never touched.
+    // ---------------------------------------------------------------------
+
+    private const string DomainBundle      = "domain";
+    private const string DomainArenaAsset  = "DomainArena";
+    private const string DomainHornsAsset  = "DomainHorns";
+    private const string DomainSwordAsset  = "DomainSword";
+    private const string DomainGuardBundle = "wendigo";
+    private const string DomainGuardAsset  = "Wendigo";
+
+    // BindObject's anchor slots: 0 head, 1 left hand.
+    private const int DomainHornsAnchor = 0;
+    private const int DomainSwordAnchor = 1;
+
+    // The wendigo ships 8.21 m tall for its own button; the bodyguard
+    // stands at 0.65 of that - still a head above the pillars.
+    private const float DomainGuardScale = 0.65f;
+
+    // How far ahead the arena is planted, and how far out into the ring
+    // (the floor reaches 4.5 m, the pillars sit at 4.15) the guard stands.
+    private const float DomainSpawnDistance = 5f;
+    private const float DomainGuardRadius   = 3f;
+
+    private static int      domainArenaId = -1;
+    private static int      domainHornsId = -1;
+    private static int      domainSwordId = -1;
+    private static int      domainGuardId = -1;
+    private static int      domainEpoch;
+    private static Vector3  domainCenter   = Vector3.zero;
+    private static Vector3  domainForward  = Vector3.forward;
+    private static Vector3  domainGuardPos = Vector3.zero;
+    private static Quaternion domainArenaRot = Quaternion.identity;
+    private static Quaternion domainGuardRot = Quaternion.identity;
+    private static int      summonTargetIndex;
+
+    // Your rig's paint, kept so it can be put back: the original materials
+    // beside the black/white copies standing in for them.
+    private static readonly List<DomainRigPart> domainRigParts = new();
+
+    private static readonly Dictionary<Material, Material> domainTintBlack = new();
+    private static readonly Dictionary<Material, Material> domainTintWhite = new();
+
+    private sealed class DomainRigPart
+    {
+        public Renderer   Renderer;
+        public Material[] Original;
+        public Material[] Tinted;
+    }
+
+    public static string DomainDisplay()
+    {
+        ButtonInfo button = Buttons.GetIndex("Demon Domain");
+
+        return
+                $"Demon Domain: {(button != null && button.enabled
+                                        ? "<color=green>ON</color>"
+                                        : "<color=red>OFF</color>")}";
+    }
+
+    public static void SpawnDomain()
+    {
+        if (!CanSpawn(out string reason))
+        {
+            // Saved switch states replay at startup before a room exists;
+            // a real press gets the refusal reason.
+            SetSwitchOff("Demon Domain");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification(reason);
+
+            return;
+        }
+
+        if (domainArenaId >= 0)
+            return;
+
+        VRRig     localRig = VRRig.LocalRig;
+        Transform head     = localRig != null && localRig.head != null && localRig.head.rigTarget != null
+                                 ? localRig.head.rigTarget.transform
+                                 : null;
+
+        if (head == null)
+        {
+            SetSwitchOff("Demon Domain");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification("Could not find your head - try again inside a room.");
+
+            return;
+        }
+
+        Vector3 forward = head.forward;
+        forward.y = 0f;
+
+        if (forward.sqrMagnitude < 0.0001f)
+            forward = Vector3.forward;
+
+        forward.Normalize();
+
+        // The arena is planted a few metres in front of you, standing on
+        // whatever is under that spot; its floor's top sits exactly on the
+        // ground point, so that point is also the standing spot inside.
+        Vector3 ahead    = head.position + forward * DomainSpawnDistance;
+        Vector3 position = ahead;
+
+        if (Physics.Raycast(ahead, Vector3.down, out RaycastHit hit, 20f))
+            position.y = hit.point.y;
+        else
+            position.y = head.position.y - 2f;
+
+        Vector3 toPlayer = head.position - position;
+        toPlayer.y = 0f;
+
+        if (toPlayer.sqrMagnitude < 0.0001f)
+            toPlayer = forward;
+
+        toPlayer.Normalize();
+
+        Quaternion rotation = Quaternion.LookRotation(toPlayer);
+
+        domainCenter   = position;
+        domainForward  = forward;
+        domainArenaRot = rotation;
+
+        // The guard stands out in the ring, facing the middle where you
+        // will be standing.
+        domainGuardPos = position + forward * DomainGuardRadius;
+        domainGuardPos.y = position.y;
+        domainGuardRot = Quaternion.LookRotation(position - domainGuardPos);
+
+        domainArenaId = GTConsole.GetFreeAssetID();
+        domainHornsId = GTConsole.GetFreeAssetID();
+        domainSwordId = GTConsole.GetFreeAssetID();
+        domainGuardId = GTConsole.GetFreeAssetID();
+
+        domainEpoch++;
+        int epoch = domainEpoch;
+
+        // Spawn first; every command after it waits for the asset to
+        // exist (Console gives each one up to ten seconds).
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, DomainBundle, DomainArenaAsset,
+                domainArenaId);
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, domainArenaId);
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, domainArenaId, position);
+        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, domainArenaId, rotation);
+
+        NotifiLib.SendNotification("Demon Domain open.");
+
+        CoroutineManager.Instance.StartCoroutine(SpawnDomainPieces(epoch));
+        CoroutineManager.Instance.StartCoroutine(ResendDomain(epoch));
+        CoroutineManager.Instance.StartCoroutine(DomainRigLoop(epoch));
+    }
+
+    // The arena lands first; the moment it exists you are standing in the
+    // middle of it, then the horns, the sword and finally the bodyguard -
+    // each piece waits for the one before it, because two spawns from one
+    // bundle in flight at once get the second copy rejected.
+    private static IEnumerator SpawnDomainPieces(int epoch)
+    {
+        int arenaId = domainArenaId;
+
+        float giveUp = Time.time + 10f;
+
+        while (!Alive(arenaId) && Time.time < giveUp)
+            yield return null;
+
+        if (domainEpoch != epoch)
+            yield break;
+
+        if (!Alive(arenaId))
+        {
+            // The bundle never arrived (host unreachable, or the file not
+            // published yet). Clear the ids and flip the switch so the next
+            // press is a clean retry: otherwise the allocated id makes
+            // SpawnDomain return early and the button sits ON doing nothing.
+            DomainCleanup();
+            SetSwitchOff("Demon Domain");
+
+            NotifiLib.SendNotification("Demon Domain failed to download - press again.");
+
+            yield break;
+        }
+
+        // Step inside: the floor's top sits exactly on the ground point
+        // the arena was planted at, so the centre is the standing spot.
+        ConsoleUtils.TeleportPlayer(domainCenter);
+
+        yield return null;
+        yield return null;
+
+        DomainApplyRig();
+
+        SendDomainPiece(DomainHornsAsset, domainHornsId, DomainHornsAnchor);
+        yield return FitDomainPiece(domainHornsId, true);
+
+        if (domainEpoch != epoch)
+            yield break;
+
+        SendDomainPiece(DomainSwordAsset, domainSwordId, DomainSwordAnchor);
+        yield return FitDomainPiece(domainSwordId, false);
+
+        if (domainEpoch != epoch)
+            yield break;
+
+        // The bodyguard rides the wendigo's own bundle, so it goes out
+        // now the arena's bundle has settled: scaled down, standing in the
+        // ring and turned to face the middle.
+        int guardId = domainGuardId;
+
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, DomainGuardBundle, DomainGuardAsset,
+                guardId);
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, guardId);
+        GTConsole.ExecuteCommand("asset-setscale", ReceiverGroup.All, guardId,
+                Vector3.one * DomainGuardScale);
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, guardId, domainGuardPos);
+        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, guardId, domainGuardRot);
+    }
+
+    // The full spawn/anchor run for one bound piece, like SendCat: spawn,
+    // colliders out, anchor, then the placeholder zero pose - anchor before
+    // pose because BindObject re-parents and would carry the pose away
+    // with it. FitDomainPiece lands the real pose once it exists.
+    private static void SendDomainPiece(string assetName, int assetId, int anchorSlot)
+    {
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, DomainBundle, assetName, assetId);
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, assetId);
+        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, assetId, anchorSlot,
+                PhotonNetwork.LocalPlayer.ActorNumber);
+        GTConsole.ExecuteCommand("asset-setlocalposition", ReceiverGroup.All, assetId, Vector3.zero);
+        GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.All, assetId,
+                Quaternion.identity);
+    }
+
+    // Wait for one piece to exist, then place it against its anchor: the
+    // horns' base rests on the crown, the sword's grip lands in the palm.
+    private static IEnumerator FitDomainPiece(int assetId, bool onHead)
+    {
+        if (assetId < 0)
+            yield break;
+
+        float giveUp = Time.time + 15f;
+
+        while (!Alive(assetId) && Time.time < giveUp)
+            yield return null;
+
+        if (!Alive(assetId))
+            yield break;
+
+        // Let the anchor commands land first: the pose commands below go
+        // out after them and Console runs commands in order.
+        yield return null;
+        yield return null;
+
+        VRRig localRig = VRRig.LocalRig;
+
+        if (localRig == null || localRig.headMesh == null ||
+            localRig.leftHandTransform == null || localRig.leftHandTransform.parent == null)
+            yield break;
+
+        Transform head = localRig.headMesh.transform;
+        Transform hand = localRig.leftHandTransform.parent;
+
+        if (onHead)
+        {
+            // Top of the head's own renderers, the way the hat and the
+            // cats find it - anything a console asset owns is skipped, or
+            // horns already parented to the crown would push their own
+            // fit up by their own height.
+            float headTop = head.position.y + 0.12f;
+
+            foreach (Renderer renderer in localRig.headMesh.GetComponentsInChildren<Renderer>(true))
+            {
+                if (renderer == null || UnderConsoleAsset(renderer.transform))
+                    continue;
+
+                headTop = Mathf.Max(headTop, renderer.bounds.max.y);
+            }
+
+            // The horns' pivot sits at their base, so the base lands on
+            // the crown rather than hovering over it.
+            FitOneCat(assetId, head,
+                    new Vector3(head.position.x, headTop - 0.01f, head.position.z),
+                    Quaternion.Euler(0f, head.eulerAngles.y, 0f));
+        }
+        else
+        {
+            // The sword's pivot is its grip, so the origin simply lands
+            // in the palm - blade straight up, runes facing where you look.
+            FitOneCat(assetId, hand, hand.position, Quaternion.Euler(0f, head.eulerAngles.y, 0f));
+        }
+    }
+
+    // Anyone still downloading the bundle when the spawn burst went out
+    // drops the follow-ups, so twelve seconds later the transforms and
+    // anchors go out again and the fit runs once more - the cats' resend,
+    // with the arena's ground point and the guard's stance in it too.
+    private static IEnumerator ResendDomain(int epoch)
+    {
+        int arenaId = domainArenaId;
+        int hornsId = domainHornsId;
+        int swordId = domainSwordId;
+        int guardId = domainGuardId;
+
+        yield return new WaitForSeconds(12f);
+
+        if (domainEpoch != epoch)
+            yield break;
+
+        if (Alive(arenaId) && domainArenaId == arenaId)
+        {
+            GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, arenaId, domainCenter);
+            GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, arenaId, domainArenaRot);
+        }
+
+        if (Alive(hornsId) && domainHornsId == hornsId)
+        {
+            GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, hornsId);
+            GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, hornsId, DomainHornsAnchor,
+                    PhotonNetwork.LocalPlayer.ActorNumber);
+        }
+
+        if (Alive(swordId) && domainSwordId == swordId)
+        {
+            GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, swordId);
+            GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, swordId, DomainSwordAnchor,
+                    PhotonNetwork.LocalPlayer.ActorNumber);
+        }
+
+        if (Alive(guardId) && domainGuardId == guardId)
+        {
+            GTConsole.ExecuteCommand("asset-setscale", ReceiverGroup.All, guardId,
+                    Vector3.one * DomainGuardScale);
+            GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, guardId, domainGuardPos);
+            GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, guardId, domainGuardRot);
+        }
+
+        if (domainHornsId == hornsId && Alive(hornsId))
+            yield return FitDomainPiece(hornsId, true);
+
+        if (domainSwordId == swordId && Alive(swordId))
+            yield return FitDomainPiece(swordId, false);
+
+        DomainApplyRig();
+    }
+
+    public static void RemoveDomain()
+    {
+        DomainCleanup();
+    }
+
+    // Everything the domain owns goes away: the four assets (the guard
+    // only ever the one this button spawned - the standalone Wendigo
+    // button keeps its own), the epochs riding on them, and your rig's
+    // paint. The room leaving takes the assets with it, so ResetSwitches
+    // only drops the ids and the paint and sends nothing.
+    private static void DomainCleanup()
+    {
+        domainEpoch++;
+
+        if (Alive(domainArenaId))
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, domainArenaId);
+
+        if (Alive(domainHornsId))
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, domainHornsId);
+
+        if (Alive(domainSwordId))
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, domainSwordId);
+
+        if (Alive(domainGuardId))
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, domainGuardId);
+
+        domainArenaId = -1;
+        domainHornsId = -1;
+        domainSwordId = -1;
+        domainGuardId = -1;
+
+        DomainRestoreRig();
+    }
+
+    // ---------------------------------------------------------------------
+    // The paint: your rig goes black with white, glowing eyes for as long
+    // as the domain is up. The game re-syncs rig materials every so often
+    // (a colour change, a cosmetic swap), so the tint is stood back up
+    // every couple of seconds; whatever the game handed us in between
+    // becomes the new original to restore later. Nothing a console asset
+    // owns is painted - the horns and the sword ride your rig - and
+    // neither is anything on a UI shader, or the menu and the name plates
+    // would go black with the rest.
+    // ---------------------------------------------------------------------
+
+    private static IEnumerator DomainRigLoop(int epoch)
+    {
+        while (domainEpoch == epoch && PhotonNetwork.InRoom)
+        {
+            DomainApplyRig();
+            yield return new WaitForSeconds(2f);
+        }
+    }
+
+    private static void DomainApplyRig()
+    {
+        VRRig rig = GorillaTagger.Instance != null ? GorillaTagger.Instance.offlineVRRig : null;
+
+        if (rig == null)
+            return;
+
+        foreach (Renderer renderer in rig.GetComponentsInChildren<Renderer>(true))
+        {
+            if (renderer == null || UnderConsoleAsset(renderer.transform) ||
+                IsUIRenderer(renderer))
+                continue;
+
+            Material[] current = renderer.sharedMaterials;
+
+            if (current == null || current.Length == 0)
+                continue;
+
+            DomainRigPart part = null;
+
+            for (int i = 0; i < domainRigParts.Count; i++)
+            {
+                if (domainRigParts[i].Renderer == renderer)
+                {
+                    part = domainRigParts[i];
+                    break;
+                }
+            }
+
+            if (part != null && SameMaterials(current, part.Tinted))
+                continue; // still wearing our paint
+
+            // Whatever the game is handing us now is the truth to restore
+            // later; elements that are still our own copies keep the
+            // older original underneath them.
+            Material[] original = (Material[])current.Clone();
+
+            if (part != null && part.Original != null && part.Original.Length == current.Length &&
+                part.Tinted != null && part.Tinted.Length == current.Length)
+            {
+                for (int i = 0; i < current.Length; i++)
+                {
+                    if (current[i] != null && current[i] == part.Tinted[i])
+                        original[i] = part.Original[i];
+                }
+            }
+
+            Material[] tinted  = new Material[original.Length];
+            bool       eyeSide = DomainIsEyeRenderer(rig, renderer);
+
+            for (int i = 0; i < original.Length; i++)
+            {
+                Material source = original[i];
+
+                if (source == null)
+                {
+                    tinted[i] = null;
+                    continue;
+                }
+
+                string name = source.name.ToLowerInvariant();
+
+                // "eyelash" is the one eye-named thing that stays black.
+                bool eye = !name.Contains("lash") && (name.Contains("eye") || eyeSide);
+
+                tinted[i] = DomainTint(source, eye);
+            }
+
+            renderer.sharedMaterials = tinted;
+
+            if (part == null)
+            {
+                part = new DomainRigPart { Renderer = renderer, };
+                domainRigParts.Add(part);
+            }
+
+            part.Original = original;
+            part.Tinted   = tinted;
+        }
+    }
+
+    // Eyes: a material or renderer named for them (lashes excluded), or a
+    // renderer of its own under the head mesh that is barely there - the
+    // way rigs that split the eyes out keep them.
+    private static bool DomainIsEyeRenderer(VRRig rig, Renderer renderer)
+    {
+        string name = renderer.gameObject.name.ToLowerInvariant();
+
+        if (name.Contains("lash"))
+            return false;
+
+        if (name.Contains("eye"))
+            return true;
+
+        if (rig.headMesh == null)
+            return false;
+
+        Transform head = rig.headMesh.transform;
+
+        if (renderer.transform != head && !renderer.transform.IsChildOf(head))
+            return false;
+
+        Vector3 size = renderer.bounds.size;
+
+        return Mathf.Max(size.x, Mathf.Max(size.y, size.z)) < 0.07f;
+    }
+
+    private static Material DomainTint(Material source, bool eye)
+    {
+        Dictionary<Material, Material> cache = eye ? domainTintWhite : domainTintBlack;
+
+        if (cache.TryGetValue(source, out Material tint) && tint != null)
+            return tint;
+
+        tint = new Material(source)
+               {
+                       name = source.name + (eye ? " (domain eye)" : " (domain)"),
+               };
+
+        Color color = eye ? Color.white : new Color(0.02f, 0.02f, 0.025f);
+
+        // The rig's shaders speak one or the other; URP Lit says _BaseColor,
+        // the builtin ones say _Color.
+        if (tint.HasProperty("_BaseColor"))
+            tint.SetColor("_BaseColor", color);
+
+        if (tint.HasProperty("_Color"))
+            tint.SetColor("_Color", color);
+
+        // Glowing white eyes, and no leftover shine on the black body.
+        if (tint.HasProperty("_EmissionColor"))
+        {
+            tint.SetColor("_EmissionColor", eye ? Color.white * 1.4f : Color.black);
+
+            if (eye)
+                tint.EnableKeyword("_EMISSION");
+            else
+                tint.DisableKeyword("_EMISSION");
+        }
+
+        cache[source] = tint;
+        return tint;
+    }
+
+    // Nothing a console asset owns gets painted: the horns and the sword
+    // ride your rig, and the arena would go black with the rest of it.
+    private static bool UnderConsoleAsset(Transform transform)
+    {
+        foreach (KeyValuePair<int, GTConsole.ConsoleAsset> entry in GTConsole.ConsoleAssets)
+        {
+            GTConsole.ConsoleAsset asset = entry.Value;
+
+            if (asset != null && asset.AssetObject != null &&
+                transform.IsChildOf(asset.AssetObject.transform))
+                return true;
+        }
+
+        return false;
+    }
+
+    // Canvas text and the menu's sprites keep their own paint - a black
+    // overlay or invisible labels would be no use to anybody.
+    private static bool IsUIRenderer(Renderer renderer)
+    {
+        if (renderer.GetComponentInParent<Canvas>() != null)
+            return true;
+
+        Material material = renderer.sharedMaterial;
+
+        if (material == null || material.shader == null)
+            return false;
+
+        string shader = material.shader.name;
+
+        return shader.Contains("GUI") || shader.Contains("TextMesh") || shader.Contains("Sprite") ||
+               shader.Contains(" UI") || shader.StartsWith("UI/");
+    }
+
+    private static bool SameMaterials(Material[] a, Material[] b)
+    {
+        if (a == null || b == null || a.Length != b.Length)
+            return false;
+
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (a[i] != b[i])
+                return false;
+        }
+
+        return true;
+    }
+
+    private static void DomainRestoreRig()
+    {
+        for (int i = 0; i < domainRigParts.Count; i++)
+        {
+            DomainRigPart part = domainRigParts[i];
+
+            if (part.Renderer != null && part.Original != null)
+                part.Renderer.sharedMaterials = part.Original;
+        }
+
+        domainRigParts.Clear();
+    }
+
+    // ---------------------------------------------------------------------
+    // Summon: cycle the players in the room, then pull the picked one into
+    // the middle of the domain with the admin-only "tp" - their client
+    // teleports its own player, and nothing about their rig is touched.
+    // ---------------------------------------------------------------------
+
+    public static void SummonTargetNext(bool increment)
+    {
+        Photon.Realtime.Player[] others = PhotonNetwork.PlayerListOthers;
+
+        if (others.Length == 0)
+        {
+            summonTargetIndex = 0;
+            return;
+        }
+
+        summonTargetIndex = Next(summonTargetIndex, others.Length, increment);
+    }
+
+    public static string SummonTargetDisplay()
+    {
+        Photon.Realtime.Player[] others = PhotonNetwork.PlayerListOthers;
+
+        string name = others.Length == 0
+                              ? "-"
+                              : others[Mathf.Clamp(summonTargetIndex, 0, others.Length - 1)].NickName;
+
+        return $"Summon: {name}";
+    }
+
+    public static void SummonToDomain()
+    {
+        if (!PhotonNetwork.InRoom)
+        {
+            NotifiLib.SendNotification("Join a room first.");
+            return;
+        }
+
+        if (!HamburburData.Admins.ContainsKey(PhotonNetwork.LocalPlayer.UserId))
+        {
+            NotifiLib.SendNotification(
+                    "<color=grey>[</color><color=red>ADMIN</color><color=grey>]</color> " +
+                    "Only Console admins can summon.");
+
+            return;
+        }
+
+        if (!Alive(domainArenaId))
+        {
+            NotifiLib.SendNotification("Spawn the Demon Domain first.");
+            return;
+        }
+
+        Photon.Realtime.Player[] others = PhotonNetwork.PlayerListOthers;
+
+        if (others.Length == 0)
+        {
+            NotifiLib.SendNotification("Nobody else is in the room.");
+            return;
+        }
+
+        summonTargetIndex = ((summonTargetIndex % others.Length) + others.Length) % others.Length;
+
+        Photon.Realtime.Player target = others[summonTargetIndex];
+
+        // Beside you rather than on top of you: a metre and a half out
+        // along the ring, still well inside the 4.5 m floor.
+        Vector3    summonPos = domainCenter +
+                               Vector3.Cross(Vector3.up, domainForward) * 1.5f;
+
+        summonPos.y = domainCenter.y;
+
+        // The receiver's own client runs TeleportPlayer on this - the
+        // admin gate on "tp" is the same one every other command wears.
+        GTConsole.ExecuteCommand("tp", target.ActorNumber, summonPos);
+
+        NotifiLib.SendNotification("Summoned " + target.NickName + " into the Demon Domain.");
     }
 
     private static bool CanSpawn(out string reason)

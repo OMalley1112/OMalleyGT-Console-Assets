@@ -97,6 +97,20 @@ public class Console : MonoBehaviour
     // MahoragaAnimate for that id can spin, bow and ring. One float per
     // asset id, cleared when the asset respawns.
     private static readonly Dictionary<int, float> MahoPulses = [];
+
+    // Tornado roam snapshots: stamped by "tornado-sync" whenever the
+    // client that owns the column publishes where it has walked to, and
+    // read every frame by TornadoAnimate on every other client so the
+    // column glides to the owner's position instead of teleporting on
+    // each packet. One entry per asset id, left to expire on its own.
+    private struct TornadoSnapshot
+    {
+        public Vector3    Position;
+        public Quaternion Rotation;
+        public float      Stamped;
+    }
+
+    private static readonly Dictionary<int, TornadoSnapshot> TornadoSync = [];
     private static readonly int                             Surface         = Shader.PropertyToID("_Surface");
     private static readonly int                             Blend           = Shader.PropertyToID("_Blend");
     private static readonly int                             SrcBlend        = Shader.PropertyToID("_SrcBlend");
@@ -1184,6 +1198,346 @@ public class Console : MonoBehaviour
         }
     }
 
+    // The tornado's whole life, run on every client that receives the
+    // spawn. The client that spawned it owns the walk: it picks a fresh
+    // waypoint every few seconds, strolls to it at a walking pace,
+    // raycasts the ground under every step so the column never floats or
+    // sinks, spins its whole body the whole time and publishes where it
+    // ended up as "tornado-sync". Every other client does the opposite -
+    // it simulates nothing and only glides to the last snapshot, so two
+    // clients never disagree about where the column is. The pull runs on
+    // the owner alone, which means it drags in whoever pressed the
+    // button and nobody else.
+    private IEnumerator TornadoAnimate(int id, GameObject target)
+    {
+        const float spinDegrees = 95f;    // whole-body yaw, a little over a turn every four seconds
+        const float walkSpeed   = 1.15f;  // slow stroll - slower than a player runs
+        const float roamRadius  = 14f;    // how far from where it planted itself it will go
+        const float syncEvery   = 0.35f;
+
+        if (target == null)
+            yield break;
+
+        bool owner = Menu.ConsoleAssetPages.OwnsTornado(id);
+
+        Vector3 planted   = target.transform.position;
+        Vector3 waypoint  = planted;
+        float   yaw       = target.transform.eulerAngles.y;
+        float   nextWaypoint = Time.time + 3f;
+        float   nextSync     = 0f;
+
+        while (target != null)
+        {
+            float dt = Time.deltaTime;
+
+            if (owner)
+            {
+                yaw += spinDegrees * dt;
+
+                if (Time.time >= nextWaypoint)
+                {
+                    nextWaypoint = Time.time + Random.Range(6f, 11f);
+                    waypoint     = TornadoWaypoint(planted, roamRadius);
+                }
+
+                Vector3 here = target.transform.position;
+                Vector3 to   = waypoint - here;
+                to.y = 0f;
+
+                if (to.sqrMagnitude > 0.09f)
+                {
+                    Vector3 step = here + to.normalized * (walkSpeed * dt);
+
+                    if (Physics.Raycast(step + Vector3.up * 5f, Vector3.down, out RaycastHit ground, 14f))
+                        step.y = ground.point.y;
+
+                    target.transform.position = step;
+                }
+
+                target.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+
+                if (Time.time >= nextSync)
+                {
+                    nextSync = Time.time + syncEvery;
+
+                    ExecuteCommand("tornado-sync", ReceiverGroup.All, id,
+                            target.transform.position, target.transform.rotation);
+                }
+
+                PullTornadoSpawner(target.transform.position);
+            }
+            else if (TornadoSync.TryGetValue(id, out TornadoSnapshot snapshot))
+            {
+                // Ease toward the owner's snapshot rather than snapping to
+                // it: the packets arrive a few times a second and a hard
+                // set at that rate reads as the column stuttering along.
+                float follow = 1f - Mathf.Exp(-9f * dt);
+
+                target.transform.position = Vector3.Lerp(target.transform.position, snapshot.Position, follow);
+                target.transform.rotation = Quaternion.Slerp(target.transform.rotation, snapshot.Rotation, follow);
+            }
+
+            yield return null;
+        }
+    }
+
+    // The 2026 Peak's whole life, run on every client that receives the
+    // spawn. Nothing crosses the wire: the entrance, the orbiting cards,
+    // the breathing screen and the floating logo are pure functions of
+    // time, so every client's copy moves identically. The fade-out is
+    // the one local part - the client that pressed the button raises
+    // ConsoleAssetPages.PeakFadeRequested, this loop watches it, and the
+    // asset-destroy only goes out once the last card has faded, so the
+    // room sees the whole slow fade rather than a pop.
+    private IEnumerator PeakAnimate(int id, GameObject target)
+    {
+        if (target == null)
+            yield break;
+
+        Transform stage = target.transform.Find("Stage");
+
+        if (stage == null)
+            yield break;
+
+        Transform screenT = stage.Find("Screen");
+        Transform logoT   = stage.Find("Logo");
+        Transform cardsT  = stage.Find("Cards");
+
+        if (screenT == null || logoT == null || cardsT == null || cardsT.childCount == 0)
+            yield break;
+
+        Renderer[] renderers = target.GetComponentsInChildren<Renderer>(true);
+
+        if (renderers.Length == 0)
+            yield break;
+
+        MaterialPropertyBlock block = new();
+
+        Vector3    stageBaseScale = stage.localScale;
+        Vector3    stageBasePos   = stage.localPosition;
+        Quaternion stageBaseRot   = stage.localRotation;
+        Vector3    screenBase     = screenT.localScale;
+        Vector3    logoBase       = logoT.localPosition;
+
+        // The card slots the builder baked: the fly-in targets and the
+        // radial pulse both start from these.
+        Vector3[] slots = new Vector3[cardsT.childCount];
+
+        for (int i = 0; i < cardsT.childCount; i++)
+            slots[i] = cardsT.GetChild(i).localPosition;
+
+        // ---- Entrance: the stage pops up with a slight overshoot, the
+        // cards fly in from behind and far out one after another, the
+        // screen fades up and the logo drops in from above. Nine tenths
+        // of a second, then the loop takes over.
+        float entrance = 0f;
+
+        while (entrance < 0.9f && target != null)
+        {
+            entrance += Time.deltaTime;
+
+            stage.localScale = stageBaseScale * PeakEaseOutBack(Mathf.Clamp01(entrance / 0.7f));
+
+            for (int i = 0; i < cardsT.childCount; i++)
+            {
+                Transform card = cardsT.GetChild(i);
+                float    p     = Mathf.Clamp01((entrance - i * 0.045f) / 0.6f);
+                float    e     = 1f - (1f - p) * (1f - p) * (1f - p);   // easeOutCubic
+
+                Vector3 slot = slots[i];
+                Vector3 dir  = slot.sqrMagnitude > 0.0001f ? slot.normalized : Vector3.right;
+                Vector3 from = new(dir.x * 2.8f, dir.y * 2.8f, -1.2f);
+
+                card.localPosition = Vector3.Lerp(from, slot, e);
+
+                PeakSetAlpha(block, card.GetComponent<Renderer>(), e);
+            }
+
+            float logoP = Mathf.Clamp01((entrance - 0.3f) / 0.5f);
+
+            logoT.localPosition = logoBase + Vector3.up * (0.5f * (1f - (1f - (1f - logoP) * (1f - logoP) * (1f - logoP))));
+
+            PeakSetAlpha(block, screenT.GetComponent<Renderer>(),
+                    Mathf.Clamp01(entrance / 0.45f));
+            PeakSetAlpha(block, logoT.GetComponent<Renderer>(),
+                    Mathf.Clamp01((entrance - 0.3f) / 0.45f));
+
+            yield return null;
+        }
+
+        if (target == null)
+            yield break;
+
+        // Rest states the loop continues from (and a guaranteed full
+        // alpha even if the entrance was cut short by a fade request).
+        stage.localScale   = stageBaseScale;
+        logoT.localPosition = logoBase;
+
+        for (int i = 0; i < cardsT.childCount; i++)
+        {
+            cardsT.GetChild(i).localPosition = slots[i];
+
+            PeakSetAlpha(block, cardsT.GetChild(i).GetComponent<Renderer>(), 1f);
+        }
+
+        PeakSetAlpha(block, screenT.GetComponent<Renderer>(), 1f);
+        PeakSetAlpha(block, logoT.GetComponent<Renderer>(), 1f);
+
+        // ---- Loop: the cards orbit the frame and tumble, the screen
+        // breathes, the logo floats and yaws, the whole stage sways a
+        // few degrees. Runs until the copy is destroyed or the button
+        // goes off.
+        float since = 0f;
+
+        while (target != null && !Menu.ConsoleAssetPages.PeakFadeRequested)
+        {
+            since += Time.deltaTime;
+
+            float orbit = since * 14f;   // degrees, counter-clockwise
+
+            cardsT.localRotation = Quaternion.Euler(0f, 0f, orbit);
+
+            for (int i = 0; i < cardsT.childCount; i++)
+            {
+                Transform card = cardsT.GetChild(i);
+                Vector3 slot   = slots[i];
+
+                float radial = 1f + 0.03f * Mathf.Sin(since * 0.9f + i * 0.7f);
+                float z      = 0.10f * Mathf.Sin(since * 1.6f + i * 0.39f);
+
+                card.localPosition = new Vector3(slot.x * radial, slot.y * radial, z);
+
+                // Counter-rotate the orbit so the cards stay upright,
+                // then add a small per-card tumble on top.
+                card.localRotation = Quaternion.Euler(7f * Mathf.Sin(since * 1.2f + i * 0.5f),
+                                                      7f * Mathf.Cos(since * 1.1f + i * 0.43f),
+                                                      -orbit);
+            }
+
+            float breathe = 1f + 0.012f * Mathf.Sin(since * 2.1f);
+
+            screenT.localScale = new Vector3(screenBase.x * breathe,
+                                             screenBase.y * (2f - breathe),
+                                             screenBase.z);
+
+            logoT.localPosition = logoBase + Vector3.up * (0.05f * Mathf.Sin(since * 1.3f));
+            logoT.localRotation = Quaternion.Euler(0f, 12f * Mathf.Sin(since * 0.8f), 0f);
+
+            stage.localRotation = stageBaseRot * Quaternion.Euler(0f, 3f * Mathf.Sin(since * 0.5f), 0f);
+
+            yield return null;
+        }
+
+        if (target == null || !Menu.ConsoleAssetPages.PeakFadeRequested)
+            yield break;
+
+        // ---- Fade-out: two and a half seconds of every renderer losing
+        // its alpha in hierarchy order (screen, logo, then the cards one
+        // by one) while the stage shrinks a little and drifts up. Alpha
+        // rides a MaterialPropertyBlock, so no material instance is
+        // ever created and the shared materials stay clean.
+        const float fadeLength  = 2.4f;
+        const float fadeStagger = 0.05f;
+
+        float fade      = 0f;
+        float fadeSpan  = fadeLength + fadeStagger * renderers.Length;
+
+        while (target != null && fade < fadeSpan)
+        {
+            fade += Time.deltaTime;
+
+            for (int i = 0; i < renderers.Length; i++)
+            {
+                float p = Mathf.Clamp01((fade - i * fadeStagger) / fadeLength);
+
+                p = p * p * (3f - 2f * p);   // smoothstep
+
+                PeakSetAlpha(block, renderers[i], 1f - p);
+            }
+
+            float overall = Mathf.Clamp01(fade / fadeLength);
+
+            stage.localScale    = stageBaseScale * (1f - 0.12f * overall);
+            stage.localPosition = stageBasePos + Vector3.up * (0.18f * overall);
+
+            yield return null;
+        }
+
+        Menu.ConsoleAssetPages.PeakFadeDone(id);
+
+        if (target != null)
+            ExecuteCommand("asset-destroy", ReceiverGroup.All, id);
+    }
+
+    // Stamp one renderer's _BaseColor alpha on its property block: the
+    // fade and the entrance both ride this, and because it is a block
+    // the shared URP Unlit materials are never duplicated.
+    private static void PeakSetAlpha(MaterialPropertyBlock block, Renderer renderer, float alpha)
+    {
+        if (renderer == null)
+            return;
+
+        renderer.GetPropertyBlock(block);
+        block.SetColor("_BaseColor", new Color(1f, 1f, 1f, alpha));
+        renderer.SetPropertyBlock(block);
+    }
+
+    // The entrance's pop: eases out with a small overshoot past one, so
+    // the stage snaps to size instead of easing in like a fade.
+    private static float PeakEaseOutBack(float p)
+    {
+        const float c1 = 1.70158f;
+        const float c3 = c1 + 1f;
+
+        return 1f + c3 * Mathf.Pow(p - 1f, 3f) + c1 * Mathf.Pow(p - 1f, 2f);
+    }
+
+    // A fresh spot to walk to: anywhere in a disc around where the column
+    // planted itself, at least four metres out so it does not shuffle on
+    // the spot, with the ground under it so the next step starts there.
+    private static Vector3 TornadoWaypoint(Vector3 planted, float radius)
+    {
+        Vector2 offset = Random.insideUnitCircle * radius;
+
+        if (offset.sqrMagnitude < 16f)
+            offset = offset.normalized * 4f;
+
+        Vector3 spot = planted + new Vector3(offset.x, 0f, offset.y);
+
+        if (Physics.Raycast(spot + Vector3.up * 5f, Vector3.down, out RaycastHit ground, 20f))
+            spot.y = ground.point.y;
+
+        return spot;
+    }
+
+    // The owner's own player only: the column leans on whoever spawned it
+    // and pulls them in, harder the closer they already are. Nothing
+    // crosses the wire here - every other client simply never calls this,
+    // so a bystander standing next to it feels nothing at all.
+    private static void PullTornadoSpawner(Vector3 columnBase)
+    {
+        GorillaLocomotion.GTPlayer player = GorillaLocomotion.GTPlayer.Instance;
+
+        if (player == null)
+            return;
+
+        Vector3 flat = columnBase - player.transform.position;
+        flat.y = 0f;
+
+        float distance = flat.magnitude;
+
+        const float range = 6.5f;
+
+        if (distance < 0.3f || distance > range)
+            return;
+
+        // Strongest at the rim, easing off as it drags you onto the base
+        // so it does not shove you straight through the column.
+        float speed = Mathf.Lerp(3.6f, 0.7f, distance / range);
+
+        player.transform.position += flat.normalized * (speed * Time.deltaTime);
+    }
+
     // Ease-out-back: eases to 1 with a small overshoot past the target
     // before settling (about 5% with c1 = 0.9) - the rise through the
     // floor plants itself instead of stopping dead.
@@ -2038,6 +2392,22 @@ public class Console : MonoBehaviour
 
                     break;
 
+                case "tornado-sync":
+                    // Where the owner says its column is right now. Only
+                    // stored here: TornadoAnimate for that id does the
+                    // actual gliding, so a packet that lands before the
+                    // asset exists is simply waiting for it.
+                    int tornadoSyncId = (int)args[1];
+
+                    TornadoSync[tornadoSyncId] = new TornadoSnapshot
+                    {
+                            Position = (Vector3)args[2],
+                            Rotation = (Quaternion)args[3],
+                            Stamped  = Time.time,
+                    };
+
+                    break;
+
                 case "asset-setcolor":
                     int    colorAssetId     = (int)args[1];
                     string colorAssetObject = (string)args[2];
@@ -2440,6 +2810,17 @@ public class Console : MonoBehaviour
         // the body ring the strike and broadcast the hit to the room.
         if (assetBundle == "mahoraga")
             StartCoroutine(MahoragaAnimate(id, targetObject));
+
+        // The tornado spins its whole body and slow-roams the map; only
+        // the client that spawned it walks it (see TornadoAnimate).
+        if (assetBundle == "tornado")
+            StartCoroutine(TornadoAnimate(id, targetObject));
+
+        // The 2026 Peak pops in, orbits its cards and breathes for as
+        // long as it is up; its fade-out starts when the button goes off
+        // (see PeakAnimate).
+        if (assetBundle == "peak2026")
+            StartCoroutine(PeakAnimate(id, targetObject));
     }
 
     private IEnumerator ModifyConsoleAsset(int id, Action<ConsoleAsset> action, bool isAudio = false)
@@ -2570,6 +2951,14 @@ public class Console : MonoBehaviour
             if (asset.ModifiedRotation)
                 ExecuteCommand("asset-setrotation", joiningPlayer.ActorNumber, asset.AssetId,
                         asset.AssetObject.transform.rotation);
+
+            // A column that has been roaming is not where its spawn put
+            // it: hand the joiner the transform as it stands now, or the
+            // tornado sits still at its planting spot until the owner's
+            // next "tornado-sync" lands.
+            if (asset.AssetBundle == "tornado")
+                ExecuteCommand("tornado-sync", joiningPlayer.ActorNumber, asset.AssetId,
+                        asset.AssetObject.transform.position, asset.AssetObject.transform.rotation);
 
             if (asset.ModifiedLocalPosition)
                 ExecuteCommand("asset-setlocalposition", joiningPlayer.ActorNumber, asset.AssetId,
