@@ -1188,6 +1188,15 @@ public abstract class Buttons
 
             new()
             {
+                    buttonText    = "BFG 9000",
+                    enableMethod  = ConsoleAssetPages.SpawnBfg,
+                    disableMethod = ConsoleAssetPages.RemoveBfg,
+                    displayText   = ConsoleAssetPages.BfgDisplay,
+                    toolTip       = "BFG-9000 on your right hand. Pull the trigger: a slow green energy ball with a comet trail flies out and detonates on impact - zap beams fry every demon near the blast (a direct hit kills outright).",
+            },
+
+            new()
+            {
                     buttonText    = "OMALLEY",
                     enableMethod  = ConsoleAssetPages.SpawnMemorial,
                     disableMethod = ConsoleAssetPages.RemoveMemorial,

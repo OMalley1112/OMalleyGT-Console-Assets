@@ -354,6 +354,7 @@ public class Console : MonoBehaviour
         Menu.ConsoleAssetPages.CountdownFinaleTick();
         Menu.ConsoleAssetPages.CowboyTick();
         Menu.ConsoleAssetPages.SsgTick();
+        Menu.ConsoleAssetPages.BfgTick();
         Menu.ConsoleAssetPages.RipperTick();
         SanitizeConsoleAssets();
     }

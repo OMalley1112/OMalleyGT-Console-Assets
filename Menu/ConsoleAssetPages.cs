@@ -7599,6 +7599,11 @@ public abstract class ConsoleAssetPages
         demonHp.Clear();
         demonBaseScale.Clear();
 
+        // The BFG is room-bound the same way: the id and every scrap
+        // of ball, spark and beam in the air go with the room.
+        bfgAssetId = -1;
+        DropBfgFX();
+
         // The domain's four assets live in the room too; the black paint
         // on this client's rig does not, so it goes back up here.
         domainEpoch++;
@@ -9269,6 +9274,717 @@ public abstract class ConsoleAssetPages
         ssgFlash          = null;
         ssgRecoilActive   = false;
         ssgTriggerWasDown = false;
+    }
+
+    // ---------------------------------------------------------------------
+    // BFG-9000 - bundles/riftix_bfg, built by Assets/BuildBfgBundle from
+    // the bfg-9000 pack (one FBX, four PBR maps and the pack's green
+    // emission mask, so the strips, dots and the muzzle slit glow in a
+    // dark arena). It rides your right hand beside the super shotgun:
+    // pull the trigger and a slow green energy ball climbs out of the
+    // slit with a comet trail, crosses the room at twenty-two metres a
+    // second and detonates where it lands - expanding green shock
+    // sphere, spark burst, light spike - then the BFG's own trick: zap
+    // beams out to every demon inside the blast, each spending its
+    // point on arrival (one for the caught, all three for the one the
+    // ball hit dead on) and shoving the victim back along its beam.
+    // The demons are the same two the shotgun hunts, through the same
+    // hit-point table - one set of demon machinery for every gun.
+    // Admin-gated like the rest of the page: CanSpawn at spawn time
+    // plus LocalAdminAccess inside the tick.
+    // ---------------------------------------------------------------------
+
+    private const string BfgBundle = "riftix_bfg";
+    private const string BfgAsset  = "BfgRiftix";
+
+    // BindObject's anchor slots: 0 head, 1 left hand, 2 right hand, 3 body.
+    private const int BfgAnchor = 2;
+
+    // The builder's pose: the palm sits mid-grip (this model's handle
+    // runs down the middle, the energy housing behind it) and the
+    // muzzle slit runs 0.46 m up the body, a little above the palm
+    // line where the bore actually is.
+    private const float BfgMuzzleForward = 0.46f;
+    private const float BfgMuzzleUp      = 0.12f;
+
+    // Fire cadence (past the baked blast's 0.65 s, so a resend of a
+    // clip still playing cannot swallow the next shot), the ball's
+    // cruise speed, clock and reach, the blast radius, and the damage
+    // split: a direct hit spends all three points at once, everything
+    // caught in the blast loses one.
+    private const float BfgFireCooldown = 1.1f;
+    private const float BfgBallSpeed    = 22f;
+    private const float BfgBallLife     = 4f;
+    private const float BfgReach        = 60f;
+    private const float BfgBlastRadius  = 9f;
+    private const int   BfgDirectDamage = 3;
+    private const int   BfgSplashDamage = 1;
+
+    // The kick: this long, this far back into the palm, this much rise.
+    private const float BfgRecoilLength = 0.24f;
+    private const float BfgRecoilKick   = 0.10f;
+    private const float BfgRecoilPitch  = 13f;
+
+    private static int   bfgAssetId = -1;
+    private static bool  bfgTriggerWasDown;
+    private static float bfgNextFire;
+
+    private static bool       bfgRecoilActive;
+    private static float      bfgRecoilUntil;
+    private static Vector3    bfgRecoilBasePos;
+    private static Quaternion bfgRecoilBaseRot;
+
+    // One energy ball in flight: its visual (core, halo and trail),
+    // which way it sails, how much further it has to go and when it
+    // was born - the blast is spent on arrival, not at the trigger,
+    // so the room watches the ball land.
+    private sealed class BfgBall
+    {
+        public GameObject Visual;
+        public Vector3    Dir;
+        public float      Remaining;
+        public float      Born;
+    }
+
+    private static readonly List<BfgBall> bfgBalls = new();
+
+    // One scrap of blast debris: a green sliver that flies, drags and
+    // shrinks until its deadline.
+    private sealed class BfgSpark
+    {
+        public GameObject Visual;
+        public Vector3    Vel;
+        public float      Until;
+    }
+
+    private static readonly List<BfgSpark> bfgSparks = new();
+
+    // Zap beams standing in the room, kept so DropBfgFX can take them
+    // down with the gun that fired them.
+    private static readonly List<GameObject> bfgBeams = new();
+
+    private static GameObject bfgShock;
+
+    public static string BfgDisplay()
+    {
+        ButtonInfo button = Buttons.GetIndex("BFG 9000");
+
+        return
+                $"BFG 9000: {(button != null && button.enabled
+                                   ? "<color=green>ON</color>"
+                                   : "<color=red>OFF</color>")}";
+    }
+
+    public static void SpawnBfg()
+    {
+        if (!CanSpawn(out string reason))
+        {
+            SetSwitchOff("BFG 9000");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification(reason);
+
+            return;
+        }
+
+        if (bfgAssetId >= 0)
+            return;
+
+        bfgAssetId = GTConsole.GetFreeAssetID();
+
+        // Same run as the shotgun: spawn, colliders out, right-hand
+        // anchor, placeholder zero pose (the anchored zero lands in
+        // the palm), then the world-space fit corrects it. The blast
+        // waits on the trigger, so nothing plays at spawn.
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, BfgBundle, BfgAsset, bfgAssetId);
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, bfgAssetId);
+        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, bfgAssetId, BfgAnchor,
+                PhotonNetwork.LocalPlayer.ActorNumber);
+        GTConsole.ExecuteCommand("asset-setlocalposition", ReceiverGroup.All, bfgAssetId, Vector3.zero);
+        GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.All, bfgAssetId,
+                Quaternion.identity);
+
+        NotifiLib.SendNotification("BFG 9000 on. Right hand - pull the trigger: the green ball blows up wherever it lands.");
+
+        bfgTriggerWasDown = false;
+        bfgNextFire       = Time.time + 0.5f;
+
+        CoroutineManager.Instance.StartCoroutine(FitBfg());
+        CoroutineManager.Instance.StartCoroutine(ResendBfg());
+    }
+
+    public static void RemoveBfg()
+    {
+        if (Alive(bfgAssetId))
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, bfgAssetId);
+
+        bfgAssetId = -1;
+        DropBfgFX();
+    }
+
+    // Anyone still downloading the bundle when the spawn burst went out
+    // drops the follow-ups, so re-anchor twelve seconds later and fit
+    // again - the shotgun's resend, verbatim.
+    private static IEnumerator ResendBfg()
+    {
+        int id = bfgAssetId;
+
+        yield return new WaitForSeconds(12f);
+
+        if (!Alive(id) || bfgAssetId != id)
+            yield break;
+
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, id);
+        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, id, BfgAnchor,
+                PhotonNetwork.LocalPlayer.ActorNumber);
+        CoroutineManager.Instance.StartCoroutine(FitBfg());
+    }
+
+    // The grip lands in the palm, the slit level and pointing where you
+    // look - from there the hand's own rotation aims it. The wrapper's
+    // +Z is the muzzle (the builder aligned it), so no extra yaw.
+    private static IEnumerator FitBfg()
+    {
+        int assetId = bfgAssetId;
+
+        float giveUp = Time.time + 15f;
+
+        while (!Alive(assetId) && Time.time < giveUp)
+            yield return null;
+
+        if (!Alive(assetId) || bfgAssetId != assetId)
+            yield break;
+
+        yield return null;
+        yield return null;
+
+        VRRig localRig = VRRig.LocalRig;
+
+        if (localRig == null || localRig.headMesh == null ||
+            localRig.rightHandTransform == null || localRig.rightHandTransform.parent == null)
+            yield break;
+
+        Transform hand = localRig.rightHandTransform.parent;
+        Transform head = localRig.headMesh.transform;
+
+        Quaternion worldRotation = Quaternion.Euler(0f, head.eulerAngles.y, 0f);
+        Vector3    worldCentre   = hand.position;
+
+        FitOneCat(assetId, hand, worldCentre, worldRotation);
+    }
+
+    // One line from Console's Update: the shock sphere burns down, the
+    // kick eases home, the balls sail and the sparks fly, and the
+    // trigger edge fires - the shotgun's own tick with a heavier gun
+    // on the end of it. The muzzle flash is the shotgun's slot, so its
+    // expiry lives in SsgTick, which Console runs either way.
+    public static void BfgTick()
+    {
+        BfgFlyBalls();
+        BfgFlySparks();
+
+        bool gunAlive = Alive(bfgAssetId);
+
+        if (gunAlive && bfgRecoilActive)
+        {
+            Transform gun = GTConsole.ConsoleAssets[bfgAssetId].AssetObject.transform;
+
+            if (Time.time >= bfgRecoilUntil)
+            {
+                // Last frame of the sine is not exactly zero, so the
+                // pose is stood back on the fit's own values by hand.
+                gun.localPosition = bfgRecoilBasePos;
+                gun.localRotation = bfgRecoilBaseRot;
+                bfgRecoilActive   = false;
+            }
+            else
+            {
+                float t    = (bfgRecoilUntil - Time.time) / BfgRecoilLength;
+                float kick = Mathf.Sin((1f - Mathf.Clamp01(t)) * Mathf.PI);
+
+                gun.localPosition = bfgRecoilBasePos + Vector3.back * (BfgRecoilKick * kick);
+                gun.localRotation = bfgRecoilBaseRot * Quaternion.Euler(-BfgRecoilPitch * kick, 0f, 0f);
+            }
+        }
+
+        bool trigger;
+
+        try
+        {
+            trigger = ControllerInputPoller.TriggerFloat(XRNode.RightHand) > 0.5f;
+        }
+        catch
+        {
+            return;
+        }
+
+        bool fresh = trigger && !bfgTriggerWasDown;
+        bfgTriggerWasDown = trigger;
+
+        if (fresh && gunAlive && HamburburData.LocalAdminAccess && Time.time >= bfgNextFire)
+            BfgFire();
+    }
+
+    // The shot: pose read for the kick, green flash at the slit, the
+    // baked blast out to the room, the right hand buzzes - then one
+    // slow ball climbs out of the muzzle. Nothing is spent at the
+    // trigger: the ball crosses the room and detonates where it lands.
+    private static void BfgFire()
+    {
+        if (!Alive(bfgAssetId))
+            return;
+
+        bfgNextFire = Time.time + BfgFireCooldown;
+
+        Transform gun = GTConsole.ConsoleAssets[bfgAssetId].AssetObject.transform;
+
+        // Read the pose now rather than remembering it at fit time: the
+        // rate limit guarantees no kick is running, so this is the fit's
+        // own values and the ease-back lands exactly on them.
+        bfgRecoilBasePos = gun.localPosition;
+        bfgRecoilBaseRot = gun.localRotation;
+        bfgRecoilActive  = true;
+        bfgRecoilUntil   = Time.time + BfgRecoilLength;
+
+        Vector3 muzzle = gun.TransformPoint(0f, BfgMuzzleUp, BfgMuzzleForward);
+        Vector3 dir    = gun.TransformDirection(Vector3.forward);
+
+        SsgFlashAt(muzzle, 9f, 14f, 0.10f, new Color(0.35f, 1f, 0.4f));
+
+        GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, bfgAssetId, "Sound", null);
+
+        GorillaTagger tagger = GorillaTagger.Instance;
+
+        if (tagger != null)
+            tagger.StartVibration(false, 1f, 0.16f);
+
+        BfgSpawnBall(muzzle, dir);
+    }
+
+    // One energy ball: a bright green core, a transparent halo around
+    // it and a comet trail behind, riding out of the slit a hand's
+    // width clear of the bore.
+    private static void BfgSpawnBall(Vector3 muzzle, Vector3 dir)
+    {
+        GameObject ball = new("RIFTIX_BfgBall");
+
+        GameObject core = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Object.Destroy(core.GetComponent<Collider>());
+        core.transform.SetParent(ball.transform, false);
+        core.transform.localScale = Vector3.one * 0.16f;
+
+        Renderer coreRenderer = core.GetComponent<Renderer>();
+
+        if (coreRenderer != null)
+        {
+            Material material = FinaleOpaqueMaterial(new Color(0.45f, 1f, 0.4f));
+
+            if (material != null)
+                coreRenderer.sharedMaterial = material;
+        }
+
+        GameObject halo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Object.Destroy(halo.GetComponent<Collider>());
+        halo.transform.SetParent(ball.transform, false);
+        halo.transform.localScale = Vector3.one * 0.30f;
+
+        Renderer haloRenderer = halo.GetComponent<Renderer>();
+
+        if (haloRenderer != null)
+        {
+            Material material = FinaleTransparentMaterial(new Color(0.4f, 1f, 0.45f, 0.35f));
+
+            if (material != null)
+                haloRenderer.sharedMaterial = material;
+            else
+                Object.Destroy(halo);
+        }
+
+        TrailRenderer trail = ball.AddComponent<TrailRenderer>();
+        trail.time                 = 0.45f;
+        trail.minVertexDistance    = 0.02f;
+        trail.widthCurve           = AnimationCurve.EaseInOut(0f, 0.34f, 1f, 0.02f);
+        trail.shadowCastingMode    = UnityEngine.Rendering.ShadowCastingMode.Off;
+        trail.receiveShadows       = false;
+
+        Material trailMaterial = FinaleTransparentMaterial(new Color(0.4f, 1f, 0.45f, 0.8f));
+
+        if (trailMaterial != null)
+            trail.material = trailMaterial;
+
+        Gradient gradient = new();
+        gradient.SetKeys(
+                new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                new[] { new GradientAlphaKey(0.8f, 0f), new GradientAlphaKey(0f, 1f) });
+        trail.colorGradient = gradient;
+
+        ball.transform.position = muzzle + dir * 0.15f;
+
+        bfgBalls.Add(new BfgBall
+        {
+                Visual    = ball,
+                Dir       = dir,
+                Remaining = BfgReach,
+                Born      = Time.time,
+        });
+    }
+
+    // Advance every ball: the room's own geometry eats it first (a ray
+    // down the sailing line each frame), then the demons - stripped of
+    // colliders at spawn, so their hit box is the renderers' bounds
+    // and that ray only ever sees the room. Whatever it meets,
+    // detonates there; otherwise the ball runs out of road at the end
+    // of its reach or its clock and detonates on empty ground.
+    private static void BfgFlyBalls()
+    {
+        for (int i = bfgBalls.Count - 1; i >= 0; i--)
+        {
+            BfgBall ball = bfgBalls[i];
+
+            if (ball.Visual == null)
+            {
+                bfgBalls.RemoveAt(i);
+                continue;
+            }
+
+            float   step = BfgBallSpeed * Time.deltaTime;
+            Vector3 from = ball.Visual.transform.position;
+
+            if (Physics.Raycast(from, ball.Dir, out RaycastHit bar, step,
+                                ConsoleUtils.NoInvisLayerMask()))
+            {
+                Vector3 wall = bar.point;
+
+                Object.Destroy(ball.Visual);
+                bfgBalls.RemoveAt(i);
+
+                BfgDetonate(wall, -1, ball.Dir);
+                continue;
+            }
+
+            int   hitId     = -1;
+            float hitDist   = float.MaxValue;
+            int[] targets   = { wendigoAssetId, domainGuardId };
+
+            foreach (int id in targets)
+            {
+                if (!Alive(id))
+                    continue;
+
+                Renderer[] renderers =
+                        GTConsole.ConsoleAssets[id].AssetObject
+                                .GetComponentsInChildren<Renderer>(true);
+
+                if (renderers.Length == 0)
+                    continue;
+
+                Bounds b = renderers[0].bounds;
+
+                for (int r = 1; r < renderers.Length; r++)
+                    b.Encapsulate(renderers[r].bounds);
+
+                if (b.IntersectRay(new Ray(from, ball.Dir), out float dist) &&
+                    dist <= step && dist < hitDist)
+                {
+                    hitId   = id;
+                    hitDist = dist;
+                }
+            }
+
+            if (hitId >= 0)
+            {
+                Vector3 land = from + ball.Dir * hitDist;
+
+                Object.Destroy(ball.Visual);
+                bfgBalls.RemoveAt(i);
+
+                BfgDetonate(land, hitId, ball.Dir);
+                continue;
+            }
+
+            ball.Remaining -= step;
+            ball.Visual.transform.position += ball.Dir * step;
+
+            if (ball.Remaining > 0f && Time.time - ball.Born < BfgBallLife)
+                continue;
+
+            Vector3 air = ball.Visual.transform.position;
+
+            Object.Destroy(ball.Visual);
+            bfgBalls.RemoveAt(i);
+
+            BfgDetonate(air, -1, ball.Dir);
+        }
+    }
+
+    // The detonation: green light spike, expanding shock sphere, a
+    // burst of sparks - then the BFG's own trick, a zap beam out to
+    // every demon inside the blast. Each beam spends its point where
+    // it lands: one for the caught, all three for the one the ball hit
+    // dead on, and every victim is shoved back along its own beam.
+    private static void BfgDetonate(Vector3 pos, int directId, Vector3 shotDir)
+    {
+        SsgFlashAt(pos, 12f, 16f, 0.14f, new Color(0.35f, 1f, 0.4f));
+
+        CoroutineManager.Instance.StartCoroutine(BfgShockwave(pos));
+        BfgSparks(pos);
+
+        int[] targets = { wendigoAssetId, domainGuardId };
+
+        foreach (int id in targets)
+        {
+            if (!Alive(id))
+                continue;
+
+            // A demon stamped when it spawned is the normal case; one
+            // that slipped in without still gets its full three points.
+            if (!demonHp.ContainsKey(id))
+                StampDemon(id, demonBaseScale.TryGetValue(id, out float s) ? s : 1f);
+
+            Renderer[] renderers =
+                    GTConsole.ConsoleAssets[id].AssetObject
+                            .GetComponentsInChildren<Renderer>(true);
+
+            if (renderers.Length == 0)
+                continue;
+
+            Bounds b = renderers[0].bounds;
+
+            for (int r = 1; r < renderers.Length; r++)
+                b.Encapsulate(renderers[r].bounds);
+
+            Vector3 toDemon = b.center - pos;
+
+            if (toDemon.magnitude > BfgBlastRadius)
+                continue;
+
+            bool direct = id == directId;
+            int  damage = direct ? BfgDirectDamage : BfgSplashDamage;
+
+            // The direct victim is shoved down the shot line, the
+            // caught are pushed out from the blast.
+            Vector3 shove = direct ? shotDir : toDemon;
+
+            CoroutineManager.Instance.StartCoroutine(
+                    BfgZapBeam(pos, b.center, id, damage, shove));
+        }
+    }
+
+    // One zap beam: a green sliver stretched from the blast to the
+    // demon, standing for a fifth of a second so the room sees the
+    // beam land before the point is spent on arrival.
+    private static IEnumerator BfgZapBeam(Vector3 from, Vector3 to, int id, int damage,
+            Vector3 shove)
+    {
+        Vector3 span   = to - from;
+        float   length = span.magnitude;
+        GameObject beam = null;
+
+        if (length > 0.05f)
+        {
+            beam = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.Destroy(beam.GetComponent<Collider>());
+            beam.name = "RIFTIX_BfgZap";
+
+            beam.transform.position   = from + span * 0.5f;
+            beam.transform.rotation   = Quaternion.LookRotation(span / length);
+            beam.transform.localScale = new Vector3(0.05f, 0.05f, length);
+
+            Renderer renderer = beam.GetComponent<Renderer>();
+
+            if (renderer != null)
+            {
+                Material material = FinaleOpaqueMaterial(new Color(0.5f, 1f, 0.45f));
+
+                if (material != null)
+                    renderer.sharedMaterial = material;
+            }
+
+            bfgBeams.Add(beam);
+
+            yield return new WaitForSeconds(0.14f);
+
+            bfgBeams.Remove(beam);
+
+            if (beam != null)
+                Object.Destroy(beam);
+        }
+
+        BfgHurtDemon(id, damage, shove);
+    }
+
+    // The shock sphere: a transparent green ball that swells out of
+    // the blast and thins away - the Doom blast's own shape.
+    private static IEnumerator BfgShockwave(Vector3 pos)
+    {
+        GameObject ring = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Object.Destroy(ring.GetComponent<Collider>());
+        ring.name = "RIFTIX_BfgShock";
+        ring.transform.position = pos;
+
+        Material material = FinaleTransparentMaterial(new Color(0.45f, 1f, 0.5f, 0.75f));
+
+        if (material != null)
+            ring.GetComponent<Renderer>().sharedMaterial = material;
+        else
+        {
+            Object.Destroy(ring);
+            yield break;
+        }
+
+        bfgShock = ring;
+
+        float duration = 0.35f;
+        float elapsed  = 0f;
+
+        while (elapsed < duration)
+        {
+            yield return null;
+
+            if (ring == null)
+                break;
+
+            elapsed += Time.deltaTime;
+
+            float k    = Mathf.Clamp01(elapsed / duration);
+            float size = 0.4f + (BfgBlastRadius * 0.8f - 0.4f) * k;
+
+            ring.transform.localScale = Vector3.one * size;
+            material.color = new Color(0.45f, 1f, 0.5f, 0.75f * (1f - k));
+        }
+
+        if (ring != null)
+            Object.Destroy(ring);
+
+        if (bfgShock == ring)
+            bfgShock = null;
+    }
+
+    // The spark burst: a dozen green slivers thrown out of the blast,
+    // flying with drag and shrinking to nothing.
+    private static void BfgSparks(Vector3 pos)
+    {
+        for (int i = 0; i < 12; i++)
+        {
+            GameObject spark = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.Destroy(spark.GetComponent<Collider>());
+            spark.name = "RIFTIX_BfgSpark";
+
+            Vector3 dir = UnityEngine.Random.onUnitSphere;
+
+            spark.transform.position   = pos + dir * 0.2f;
+            spark.transform.rotation   = Quaternion.LookRotation(dir);
+            spark.transform.localScale = new Vector3(0.025f, 0.025f, 0.3f);
+
+            Renderer renderer = spark.GetComponent<Renderer>();
+
+            if (renderer != null)
+            {
+                Material material = FinaleOpaqueMaterial(new Color(0.5f, 1f, 0.45f));
+
+                if (material != null)
+                    renderer.sharedMaterial = material;
+            }
+
+            bfgSparks.Add(new BfgSpark
+            {
+                    Visual = spark,
+                    Vel    = dir * UnityEngine.Random.Range(6f, 11f),
+                    Until  = Time.time + UnityEngine.Random.Range(0.35f, 0.55f),
+            });
+        }
+    }
+
+    // Advance the sparks: straight flight with drag, shrinking over
+    // their last stretch, dead on the deadline.
+    private static void BfgFlySparks()
+    {
+        for (int i = bfgSparks.Count - 1; i >= 0; i--)
+        {
+            BfgSpark spark = bfgSparks[i];
+
+            if (spark.Visual == null || Time.time >= spark.Until)
+            {
+                if (spark.Visual != null)
+                    Object.Destroy(spark.Visual);
+
+                bfgSparks.RemoveAt(i);
+                continue;
+            }
+
+            spark.Visual.transform.position += spark.Vel * Time.deltaTime;
+            spark.Vel *= 1f - 2.2f * Time.deltaTime;
+
+            float left  = spark.Until - Time.time;
+            float scale = Mathf.Clamp01(left / 0.55f) * 0.3f + 0.01f;
+
+            spark.Visual.transform.localScale = new Vector3(0.025f, 0.025f, scale);
+        }
+    }
+
+    // The zap landed: the point is spent here rather than at the
+    // trigger - green spark on the demon, the shove backwards, the
+    // callout, and the last point starts the death sequence. The
+    // shotgun's own spark, knockback and death sequence serve every
+    // gun in this menu; only the arithmetic (damage per zap) differs.
+    private static void BfgHurtDemon(int id, int damage, Vector3 dir)
+    {
+        if (!Alive(id) || !demonHp.ContainsKey(id))
+            return;
+
+        int hp = demonHp[id] - damage;
+
+        if (hp > 0)
+        {
+            demonHp[id] = hp;
+
+            NotifiLib.SendNotification(
+                    (id == wendigoAssetId ? "Wendigo" : "Demon bodyguard") +
+                    $" hit - <color=red>{hp}</color> HP left.");
+
+            CoroutineManager.Instance.StartCoroutine(SsgKnockBack(id, dir));
+            return;
+        }
+
+        demonHp[id] = 0;
+
+        CoroutineManager.Instance.StartCoroutine(SsgKillDemon(id));
+    }
+
+    private static void DropBfgFX()
+    {
+        // Everything in the air dies with the gun that fired it:
+        // nothing is left flying after the button reads OFF.
+        foreach (BfgBall ball in bfgBalls)
+        {
+            if (ball.Visual != null)
+                Object.Destroy(ball.Visual);
+        }
+
+        bfgBalls.Clear();
+
+        foreach (BfgSpark spark in bfgSparks)
+        {
+            if (spark.Visual != null)
+                Object.Destroy(spark.Visual);
+        }
+
+        bfgSparks.Clear();
+
+        foreach (GameObject beam in bfgBeams)
+        {
+            if (beam != null)
+                Object.Destroy(beam);
+        }
+
+        bfgBeams.Clear();
+
+        if (bfgShock != null)
+            Object.Destroy(bfgShock);
+
+        bfgShock         = null;
+        bfgRecoilActive  = false;
+        bfgTriggerWasDown = false;
     }
 
     // ---------------------------------------------------------------------
