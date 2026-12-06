@@ -1183,7 +1183,7 @@ public abstract class Buttons
                     enableMethod  = ConsoleAssetPages.SpawnSsg,
                     disableMethod = ConsoleAssetPages.RemoveSsg,
                     displayText   = ConsoleAssetPages.SsgDisplay,
-                    toolTip       = "DOOM super shotgun on your left hand. Pull the trigger: it kicks back, flashes and bangs - and three shots kill a demon.",
+                    toolTip       = "DOOM super shotgun on your right hand. Pull the trigger: it kicks back, flashes, bangs and spits real tracers - and three shots kill a demon (they get shoved back too).",
             },
 
             new()

@@ -34,7 +34,7 @@ this repo is the self-contained copy of the assets and their code.
 | `riftix_minos` | King Minos with his 63 second song |
 | `riftix_portalgun` | Rick & Morty portal gun on your left hand; grip to open and close the green portal |
 | `riftix_scythe` | Scythe of the Dark Doom on your left hand; swing it at a player's head to kick them (admin moderation) |
-| `riftix_ssg` | DOOM Super Shotgun on your left hand: recoil, muzzle flash, baked bang - and three shots kill a demon |
+| `riftix_ssg` | DOOM Super Shotgun on your right hand: recoil, muzzle flash, baked bang, twin tracers that fly and hit - and three shots kill a demon (it gets shoved back too) |
 | `steamicon` | The Steam icon on your hand with sparks and a trail |
 | `thor_hammer` | Thor hammer on your left hand; raise it up to call lightning |
 | `three_bros` | Cartoon cat, Slender Man and Siren Head standing together |

@@ -8627,24 +8627,27 @@ public abstract class ConsoleAssetPages
     // DOOM Super Shotgun - bundles/riftix_ssg, built by
     // Assets/BuildShotgunBundle from the DOOM Supershotgun pack (ServerData
     // has no room for it, so Console falls back to RiftixAssetsURL). It
-    // rides your left hand: pull the trigger and the gun kicks back into
+    // rides your right hand: pull the trigger and the gun kicks back into
     // the palm with a muzzle rise, the flash burns at the bore, the baked
-    // bang goes out to the room and the left hand buzzes. A shot that
-    // reaches a demon - the Wendigo button's stalker or the Demon Domain
-    // bodyguard - spends one of its three hit points with a red spark and
-    // a callout, and the last one shrinks it out of the room. Both demons
-    // spawn through asset-destroycolliders, so there is no collider to
-    // raycast: the hit test runs against the renderers' bounds - a ray
-    // down the bore plus a narrow cone assist, because a VR point at
-    // thirty metres is a guess. Admin-gated like the rest of the page -
-    // CanSpawn at spawn time plus LocalAdminAccess inside the tick.
+    // bang goes out to the room and the right hand buzzes. Both barrels
+    // spit a tracer - a hot sliver that crosses the room at a hundred
+    // metres a second and only spends its hit point when it arrives, so
+    // you watch the shot land: red spark, a shove backwards and a
+    // callout, and the last point shrinks the demon out of the room.
+    // The demons - the Wendigo button's stalker or the Demon Domain
+    // bodyguard - spawn through asset-destroycolliders, so there is no
+    // collider to raycast: the hit test runs against the renderers'
+    // bounds - a ray down the bore plus a narrow cone assist, because a
+    // VR point at thirty metres is a guess. Admin-gated like the rest of
+    // the page - CanSpawn at spawn time plus LocalAdminAccess inside the
+    // tick.
     // ---------------------------------------------------------------------
 
     private const string SsgBundle = "riftix_ssg";
     private const string SsgAsset  = "DoomSSGRiftix";
 
     // BindObject's anchor slots: 0 head, 1 left hand, 2 right hand, 3 body.
-    private const int SsgAnchor = 1;
+    private const int SsgAnchor = 2;
 
     // The builder's pose: the grip sits on the wrapper origin (the fit
     // lands that in your palm) and the bore runs 0.78 m up the barrel,
@@ -8660,10 +8663,16 @@ public abstract class ConsoleAssetPages
     private const float SsgAimAssist    = 10f;
     private const int   SsgMaxHp        = 3;
 
+    // The tracers' cruise speed (thirty metres of reach in a third of a
+    // second - fast enough to feel like a shotgun, slow enough to watch
+    // it fly) and how hard the impact shoves the demon backwards.
+    private const float SsgBulletSpeed = 100f;
+    private const float SsgKnockback   = 0.55f;
+
     // The kick: this long, this far back into the palm, this much rise.
     private const float SsgRecoilLength = 0.18f;
-    private const float SsgRecoilKick   = 0.07f;
-    private const float SsgRecoilPitch  = 9f;
+    private const float SsgRecoilKick   = 0.08f;
+    private const float SsgRecoilPitch  = 11f;
 
     private static int   ssgAssetId = -1;
     private static bool  ssgTriggerWasDown;
@@ -8676,6 +8685,21 @@ public abstract class ConsoleAssetPages
     private static float      ssgRecoilUntil;
     private static Vector3    ssgRecoilBasePos;
     private static Quaternion ssgRecoilBaseRot;
+
+    // One tracer in flight: the sliver's own visual, which way it flies,
+    // how much further it has to go, and which demon its hit point
+    // belongs to (-1 when the shot found only air). The damage is spent
+    // on arrival, not on the trigger, so the room watches the shot land.
+    private sealed class SsgBullet
+    {
+        public GameObject Visual;
+        public Vector3    Dir;
+        public float      Remaining;
+        public int        TargetId;
+        public Vector3    AimPoint;
+    }
+
+    private static readonly List<SsgBullet> ssgBullets = new();
 
     // Every live demon's hit points and spawn scale, keyed by asset id:
     // the shotgun spends the first and the death sequence reads the
@@ -8710,7 +8734,7 @@ public abstract class ConsoleAssetPages
 
         ssgAssetId = GTConsole.GetFreeAssetID();
 
-        // Same run as the scythe: spawn, colliders out, left-hand anchor,
+        // Same run as the scythe: spawn, colliders out, right-hand anchor,
         // placeholder zero pose (the anchored zero lands in the palm),
         // then the world-space fit corrects it. The bang waits on the
         // trigger, so nothing plays at spawn.
@@ -8722,7 +8746,7 @@ public abstract class ConsoleAssetPages
         GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.All, ssgAssetId,
                 Quaternion.identity);
 
-        NotifiLib.SendNotification("DOOM SSG on. Pull the trigger - three shots kill a demon.");
+        NotifiLib.SendNotification("DOOM SSG on. Right hand - pull the trigger: three shots kill a demon.");
 
         ssgTriggerWasDown = false;
         ssgNextFire       = Time.time + 0.5f;
@@ -8780,10 +8804,10 @@ public abstract class ConsoleAssetPages
         VRRig localRig = VRRig.LocalRig;
 
         if (localRig == null || localRig.headMesh == null ||
-            localRig.leftHandTransform == null || localRig.leftHandTransform.parent == null)
+            localRig.rightHandTransform == null || localRig.rightHandTransform.parent == null)
             yield break;
 
-        Transform hand = localRig.leftHandTransform.parent;
+        Transform hand = localRig.rightHandTransform.parent;
         Transform head = localRig.headMesh.transform;
 
         Quaternion worldRotation = Quaternion.Euler(0f, head.eulerAngles.y, 0f);
@@ -8793,8 +8817,8 @@ public abstract class ConsoleAssetPages
     }
 
     // One line from Console's Update: the flash burns down, the kick
-    // eases home and the trigger edge fires - the cowboy's own tick,
-    // with the recoil the Schofield never had.
+    // eases home, the tracers fly and the trigger edge fires - the
+    // cowboy's own tick, with the recoil the Schofield never had.
     public static void SsgTick()
     {
         if (ssgFlash != null && Time.time >= ssgFlashUntil)
@@ -8802,6 +8826,8 @@ public abstract class ConsoleAssetPages
             Object.Destroy(ssgFlash);
             ssgFlash = null;
         }
+
+        SsgFlyBullets();
 
         bool gunAlive = Alive(ssgAssetId);
 
@@ -8831,7 +8857,7 @@ public abstract class ConsoleAssetPages
 
         try
         {
-            trigger = ControllerInputPoller.TriggerFloat(XRNode.LeftHand) > 0.5f;
+            trigger = ControllerInputPoller.TriggerFloat(XRNode.RightHand) > 0.5f;
         }
         catch
         {
@@ -8846,8 +8872,11 @@ public abstract class ConsoleAssetPages
     }
 
     // The shot: pose read for the kick, flash at the bore, the bang out
-    // to the room, the left hand buzzes - and the pellets are the ray
-    // down the barrel, tested against every demon's own bounds.
+    // to the room, the right hand buzzes - then the twin barrels spit
+    // their tracers. The hit test still runs at fire time (the aim was
+    // aimed when the trigger fell), but the damage waits on arrival:
+    // the sliver crosses the room and only then spends the point, so
+    // you watch the shot land instead of hearing that it did.
     private static void SsgFire()
     {
         if (!Alive(ssgAssetId))
@@ -8867,6 +8896,7 @@ public abstract class ConsoleAssetPages
 
         Vector3 muzzle = gun.TransformPoint(0f, SsgMuzzleUp, SsgMuzzleForward);
         Vector3 dir    = gun.TransformDirection(Vector3.forward);
+        Vector3 side   = gun.TransformDirection(Vector3.right);
 
         SsgFlashAt(muzzle, 7f, 11f, 0.07f, new Color(1f, 0.85f, 0.55f));
 
@@ -8877,16 +8907,17 @@ public abstract class ConsoleAssetPages
         if (tagger != null)
             tagger.StartVibration(false, 0.9f, 0.14f);
 
-        SsgShootDemon(muzzle, dir);
+        SsgShootDemon(muzzle, dir, side);
     }
 
     // One shot against the room's demons: the stalker and the bodyguard
     // are the only two ids this client owns, both stripped of colliders
     // at spawn - so the hit box is the renderers' bounds, a ray down the
     // bore through it, with a ten degree cone onto its centre as the aim
-    // assist. One demon per shot: the callout spends the point and the
-    // last one starts the death sequence.
-    private static void SsgShootDemon(Vector3 muzzle, Vector3 dir)
+    // assist. One demon per shot: both barrels spit their sliver - only
+    // the first carries the hit point, the twin is the blast's own
+    // decoration - and the point is spent where they land.
+    private static void SsgShootDemon(Vector3 muzzle, Vector3 dir, Vector3 side)
     {
         int[] targets = { wendigoAssetId, domainGuardId };
 
@@ -8923,22 +8954,212 @@ public abstract class ConsoleAssetPages
             if (!hit)
                 continue;
 
-            int hp = demonHp[id] - 1;
-            demonHp[id] = hp;
-
-            SsgFlashAt(b.center, 3f, 6f, 0.06f, new Color(1f, 0.2f, 0.1f));
-
-            if (hp > 0)
-            {
-                NotifiLib.SendNotification(
-                        (id == wendigoAssetId ? "Wendigo" : "Demon bodyguard") +
-                        $" hit - <color=red>{hp}</color> HP left.");
-                return;
-            }
-
-            CoroutineManager.Instance.StartCoroutine(SsgKillDemon(id));
+            // Twin barrels: the two slivers leave a few centimetres
+            // apart and cross at the demon - one point spent between
+            // them, so the kill count still reads three shots.
+            SsgSpawnBullet(muzzle + side * 0.04f, dir, b.center, id);
+            SsgSpawnBullet(muzzle - side * 0.04f, dir, b.center, -1);
             return;
         }
+
+        // Nothing in the way: both tracers still fly, out to the end of
+        // the reach, and spend nothing where they land.
+        SsgSpawnBullet(muzzle + side * 0.04f, dir, muzzle + dir * SsgReach, -1);
+        SsgSpawnBullet(muzzle - side * 0.04f, dir, muzzle + dir * SsgReach, -1);
+    }
+
+    // One tracer: a hot sliver stretched down its own flight path,
+    // riding out of the bore at SsgBulletSpeed. Arrival spends the hit
+    // point (or nothing, for the air shot).
+    private static void SsgSpawnBullet(Vector3 muzzle, Vector3 dir, Vector3 aimPoint, int targetId)
+    {
+        Vector3 toAim  = aimPoint - muzzle;
+        float   length = toAim.magnitude;
+
+        if (length < 0.01f)
+        {
+            if (targetId >= 0)
+                SsgSpendHit(targetId, aimPoint, dir);
+
+            return;
+        }
+
+        GameObject visual = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        visual.name = "RIFTIX_SsgBullet";
+
+        // Pure light, no physics: the collider goes the moment the
+        // primitive exists, so nothing in the room can ever bump it.
+        Object.Destroy(visual.GetComponent<Collider>());
+
+        // A short sliver down the flight path - 40 cm of hot orange,
+        // nose already clear of the bore when the tick starts moving it.
+        visual.transform.position   = muzzle + dir * 0.25f;
+        visual.transform.rotation   = Quaternion.LookRotation(dir);
+        visual.transform.localScale = new Vector3(0.03f, 0.03f, 0.4f);
+
+        Renderer renderer = visual.GetComponent<Renderer>();
+
+        if (renderer != null)
+        {
+            // The house's unlit material (FinaleOpaqueMaterial) - hot
+            // orange, bright in a dark arena without a light of its own.
+            Material material = FinaleOpaqueMaterial(new Color(1f, 0.72f, 0.3f));
+
+            if (material != null)
+                renderer.sharedMaterial = material;
+        }
+
+        ssgBullets.Add(new SsgBullet
+        {
+                Visual = visual,
+                Dir    = dir,
+                // The sliver starts a quarter metre out of the bore, so
+                // that much of the trip is already done.
+                Remaining = length - 0.25f,
+                TargetId  = targetId,
+                AimPoint  = aimPoint,
+        });
+    }
+
+    // Advance every tracer; the one that runs out of road spends its
+    // hit point where it was aimed. Anything solid between the nose
+    // and the aim point eats it first - the demons carry no colliders,
+    // so the ray only ever sees the room, and a wall between you and
+    // the target stops the shot (and its hit point) right there.
+    private static void SsgFlyBullets()
+    {
+        for (int i = ssgBullets.Count - 1; i >= 0; i--)
+        {
+            SsgBullet bullet = ssgBullets[i];
+
+            if (bullet.Visual == null)
+            {
+                ssgBullets.RemoveAt(i);
+                continue;
+            }
+
+            float step = SsgBulletSpeed * Time.deltaTime;
+
+            bool blocked = Physics.Raycast(bullet.Visual.transform.position, bullet.Dir,
+                               out RaycastHit bar, step, ConsoleUtils.NoInvisLayerMask()) &&
+                           bar.distance <= bullet.Remaining;
+
+            if (blocked)
+            {
+                Object.Destroy(bullet.Visual);
+                ssgBullets.RemoveAt(i);
+
+                // The cowboy's own spark: the wall takes the shot.
+                SsgFlashAt(bar.point, 2.5f, 5f, 0.05f, new Color(1f, 0.9f, 0.7f));
+                continue;
+            }
+
+            bullet.Remaining -= step;
+            bullet.Visual.transform.position += bullet.Dir * step;
+
+            if (bullet.Remaining > 0f)
+                continue;
+
+            Vector3 land = bullet.AimPoint;
+            int     id   = bullet.TargetId;
+
+            Object.Destroy(bullet.Visual);
+            ssgBullets.RemoveAt(i);
+
+            if (id >= 0)
+                SsgSpendHit(id, land, bullet.Dir);
+        }
+    }
+
+    // The tracer arrived: the point is spent here rather than at the
+    // trigger - red spark on the demon, the shove backwards, the
+    // callout, and the last point starts the death sequence. The demon
+    // may have been removed while the shot was in the air; then the
+    // arrival just lands on empty ground.
+    private static void SsgSpendHit(int id, Vector3 land, Vector3 dir)
+    {
+        if (!Alive(id) || !demonHp.ContainsKey(id))
+            return;
+
+        int hp = demonHp[id] - 1;
+        demonHp[id] = hp;
+
+        SsgFlashAt(land, 3f, 6f, 0.06f, new Color(1f, 0.2f, 0.1f));
+
+        if (hp > 0)
+        {
+            NotifiLib.SendNotification(
+                    (id == wendigoAssetId ? "Wendigo" : "Demon bodyguard") +
+                    $" hit - <color=red>{hp}</color> HP left.");
+
+            CoroutineManager.Instance.StartCoroutine(SsgKnockBack(id, dir));
+            return;
+        }
+
+        CoroutineManager.Instance.StartCoroutine(SsgKillDemon(id));
+    }
+
+    // "Not back": the hit shoves the demon backwards along the shot
+    // line - a quarter second eased push, local first and synced to the
+    // room as it goes, so the whole circle sees the creature rock back
+    // off the blast. Both demons are stripped of colliders and root
+    // motion is off (the wendigo builder pins it), so nothing else is
+    // moving that transform: the shove sticks until the next hit.
+    private static IEnumerator SsgKnockBack(int id, Vector3 dir)
+    {
+        if (!Alive(id))
+            yield break;
+
+        Transform demon = GTConsole.ConsoleAssets[id].AssetObject.transform;
+
+        Vector3 push = dir;
+        push.y = 0f;
+
+        if (push.sqrMagnitude < 0.0001f)
+            push = demon.forward;
+
+        push = push.normalized * SsgKnockback;
+
+        Vector3 start = demon.position;
+        Vector3 end   = start + push;
+
+        float duration = 0.25f;
+        float elapsed  = 0f;
+        float nextSync = 0.1f;
+
+        while (elapsed < duration)
+        {
+            yield return null;
+
+            if (!Alive(id))
+                yield break;
+
+            elapsed += Time.deltaTime;
+
+            float k = Mathf.Clamp01(elapsed / duration);
+
+            // Out-curve: fast off the blast, easing into the rest of
+            // the shove, the way a real kick travels through a body.
+            k = 1f - (1f - k) * (1f - k);
+
+            Vector3 position = Vector3.Lerp(start, end, k);
+
+            demon.position = position;
+
+            if (elapsed >= nextSync)
+            {
+                nextSync += 0.1f;
+
+                GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.Others, id, position);
+            }
+        }
+
+        if (!Alive(id))
+            yield break;
+
+        demon.position = end;
+
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.Others, id, end);
     }
 
     // The last hit point: the demon shrinks out of the room in four
@@ -9034,6 +9255,16 @@ public abstract class ConsoleAssetPages
     {
         if (ssgFlash != null)
             Object.Destroy(ssgFlash);
+
+        // Tracers in the air die with the gun that fired them: nothing
+        // is left flying after the button reads OFF.
+        foreach (SsgBullet bullet in ssgBullets)
+        {
+            if (bullet.Visual != null)
+                Object.Destroy(bullet.Visual);
+        }
+
+        ssgBullets.Clear();
 
         ssgFlash          = null;
         ssgRecoilActive   = false;
