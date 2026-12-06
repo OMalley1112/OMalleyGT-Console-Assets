@@ -4119,10 +4119,16 @@ public abstract class ConsoleAssetPages
     {
         ButtonInfo button = Buttons.GetIndex("Wendigo");
 
+        // The stalker wears its hit points while the shotgun can still
+        // spend them - three shots and the switch reads OFF.
+        string hp = Alive(wendigoAssetId) && demonHp.TryGetValue(wendigoAssetId, out int points)
+                            ? $" <color=yellow>{points}/{SsgMaxHp} HP</color>"
+                            : "";
+
         return
                 $"Wendigo: {(button != null && button.enabled
                                   ? "<color=green>ON</color>"
-                                  : "<color=red>OFF</color>")}";
+                                  : "<color=red>OFF</color>")}{hp}";
     }
 
     public static void SpawnWendigo()
@@ -4189,6 +4195,9 @@ public abstract class ConsoleAssetPages
         GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, wendigoAssetId, position);
         GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, wendigoAssetId, rotation);
 
+        // Three hit points for the shotgun to spend.
+        StampDemon(wendigoAssetId, 1f);
+
         NotifiLib.SendNotification("Wendigo.");
     }
 
@@ -4197,6 +4206,8 @@ public abstract class ConsoleAssetPages
         if (Alive(wendigoAssetId))
             GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, wendigoAssetId);
 
+        demonHp.Remove(wendigoAssetId);
+        demonBaseScale.Remove(wendigoAssetId);
         wendigoAssetId = -1;
     }
 
@@ -7551,6 +7562,7 @@ public abstract class ConsoleAssetPages
         SetSwitchOff("2026 Peak");
         SetSwitchOff("Wendigo");
         SetSwitchOff("Demon Domain");
+        SetSwitchOff("DOOM SSG");
 
         pictureAssetId    = -1;
         hammerAssetId     = -1;
@@ -7578,6 +7590,14 @@ public abstract class ConsoleAssetPages
         // The wendigo is equally room-bound: its id goes with the room
         // that held the asset.
         wendigoAssetId = -1;
+
+        // The shotgun and the demons it hunts are room-bound too: the
+        // id, the kick/flash state and every hit point table go with
+        // the room that held the assets.
+        ssgAssetId = -1;
+        DropSsgFX();
+        demonHp.Clear();
+        demonBaseScale.Clear();
 
         // The domain's four assets live in the room too; the black paint
         // on this client's rig does not, so it goes back up here.
@@ -8604,6 +8624,423 @@ public abstract class ConsoleAssetPages
     }
 
     // ---------------------------------------------------------------------
+    // DOOM Super Shotgun - bundles/riftix_ssg, built by
+    // Assets/BuildShotgunBundle from the DOOM Supershotgun pack (ServerData
+    // has no room for it, so Console falls back to RiftixAssetsURL). It
+    // rides your left hand: pull the trigger and the gun kicks back into
+    // the palm with a muzzle rise, the flash burns at the bore, the baked
+    // bang goes out to the room and the left hand buzzes. A shot that
+    // reaches a demon - the Wendigo button's stalker or the Demon Domain
+    // bodyguard - spends one of its three hit points with a red spark and
+    // a callout, and the last one shrinks it out of the room. Both demons
+    // spawn through asset-destroycolliders, so there is no collider to
+    // raycast: the hit test runs against the renderers' bounds - a ray
+    // down the bore plus a narrow cone assist, because a VR point at
+    // thirty metres is a guess. Admin-gated like the rest of the page -
+    // CanSpawn at spawn time plus LocalAdminAccess inside the tick.
+    // ---------------------------------------------------------------------
+
+    private const string SsgBundle = "riftix_ssg";
+    private const string SsgAsset  = "DoomSSGRiftix";
+
+    // BindObject's anchor slots: 0 head, 1 left hand, 2 right hand, 3 body.
+    private const int SsgAnchor = 1;
+
+    // The builder's pose: the grip sits on the wrapper origin (the fit
+    // lands that in your palm) and the bore runs 0.78 m up the barrel,
+    // a little above the grip line where the barrels actually are.
+    private const float SsgMuzzleForward = 0.78f;
+    private const float SsgMuzzleUp      = 0.09f;
+
+    // Fire cadence (past the baked bang's half second, so a resend of a
+    // clip still playing cannot swallow the next shot), reach, the cone
+    // that still counts as aimed, and the demons' hit points.
+    private const float SsgFireCooldown = 0.55f;
+    private const float SsgReach        = 30f;
+    private const float SsgAimAssist    = 10f;
+    private const int   SsgMaxHp        = 3;
+
+    // The kick: this long, this far back into the palm, this much rise.
+    private const float SsgRecoilLength = 0.18f;
+    private const float SsgRecoilKick   = 0.07f;
+    private const float SsgRecoilPitch  = 9f;
+
+    private static int   ssgAssetId = -1;
+    private static bool  ssgTriggerWasDown;
+    private static float ssgNextFire;
+
+    private static GameObject ssgFlash;
+    private static float      ssgFlashUntil;
+
+    private static bool       ssgRecoilActive;
+    private static float      ssgRecoilUntil;
+    private static Vector3    ssgRecoilBasePos;
+    private static Quaternion ssgRecoilBaseRot;
+
+    // Every live demon's hit points and spawn scale, keyed by asset id:
+    // the shotgun spends the first and the death sequence reads the
+    // second back (the bodyguard ships at 0.65 of the stalker's size).
+    private static readonly Dictionary<int, int>   demonHp        = new();
+    private static readonly Dictionary<int, float> demonBaseScale = new();
+
+    public static string SsgDisplay()
+    {
+        ButtonInfo button = Buttons.GetIndex("DOOM SSG");
+
+        return
+                $"DOOM SSG: {(button != null && button.enabled
+                                   ? "<color=green>ON</color>"
+                                   : "<color=red>OFF</color>")}";
+    }
+
+    public static void SpawnSsg()
+    {
+        if (!CanSpawn(out string reason))
+        {
+            SetSwitchOff("DOOM SSG");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification(reason);
+
+            return;
+        }
+
+        if (ssgAssetId >= 0)
+            return;
+
+        ssgAssetId = GTConsole.GetFreeAssetID();
+
+        // Same run as the scythe: spawn, colliders out, left-hand anchor,
+        // placeholder zero pose (the anchored zero lands in the palm),
+        // then the world-space fit corrects it. The bang waits on the
+        // trigger, so nothing plays at spawn.
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, SsgBundle, SsgAsset, ssgAssetId);
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, ssgAssetId);
+        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, ssgAssetId, SsgAnchor,
+                PhotonNetwork.LocalPlayer.ActorNumber);
+        GTConsole.ExecuteCommand("asset-setlocalposition", ReceiverGroup.All, ssgAssetId, Vector3.zero);
+        GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.All, ssgAssetId,
+                Quaternion.identity);
+
+        NotifiLib.SendNotification("DOOM SSG on. Pull the trigger - three shots kill a demon.");
+
+        ssgTriggerWasDown = false;
+        ssgNextFire       = Time.time + 0.5f;
+
+        CoroutineManager.Instance.StartCoroutine(FitSsg());
+        CoroutineManager.Instance.StartCoroutine(ResendSsg());
+    }
+
+    public static void RemoveSsg()
+    {
+        if (Alive(ssgAssetId))
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, ssgAssetId);
+
+        ssgAssetId = -1;
+        DropSsgFX();
+    }
+
+    // Anyone still downloading the bundle when the spawn burst went out
+    // drops the follow-ups, so re-anchor twelve seconds later and fit
+    // again - the scythe's resend, verbatim.
+    private static IEnumerator ResendSsg()
+    {
+        int id = ssgAssetId;
+
+        yield return new WaitForSeconds(12f);
+
+        if (!Alive(id) || ssgAssetId != id)
+            yield break;
+
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, id);
+        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, id, SsgAnchor,
+                PhotonNetwork.LocalPlayer.ActorNumber);
+        CoroutineManager.Instance.StartCoroutine(FitSsg());
+    }
+
+    // The grip lands in the palm, the bore level and pointing where you
+    // look - from there the hand's own rotation aims it, the way the
+    // scythe's blade follows a swing. The wrapper's +Z is the bore (the
+    // builder aligned it), so no extra yaw the way the scythe needs one.
+    private static IEnumerator FitSsg()
+    {
+        int assetId = ssgAssetId;
+
+        float giveUp = Time.time + 15f;
+
+        while (!Alive(assetId) && Time.time < giveUp)
+            yield return null;
+
+        if (!Alive(assetId) || ssgAssetId != assetId)
+            yield break;
+
+        yield return null;
+        yield return null;
+
+        VRRig localRig = VRRig.LocalRig;
+
+        if (localRig == null || localRig.headMesh == null ||
+            localRig.leftHandTransform == null || localRig.leftHandTransform.parent == null)
+            yield break;
+
+        Transform hand = localRig.leftHandTransform.parent;
+        Transform head = localRig.headMesh.transform;
+
+        Quaternion worldRotation = Quaternion.Euler(0f, head.eulerAngles.y, 0f);
+        Vector3    worldCentre   = hand.position;
+
+        FitOneCat(assetId, hand, worldCentre, worldRotation);
+    }
+
+    // One line from Console's Update: the flash burns down, the kick
+    // eases home and the trigger edge fires - the cowboy's own tick,
+    // with the recoil the Schofield never had.
+    public static void SsgTick()
+    {
+        if (ssgFlash != null && Time.time >= ssgFlashUntil)
+        {
+            Object.Destroy(ssgFlash);
+            ssgFlash = null;
+        }
+
+        bool gunAlive = Alive(ssgAssetId);
+
+        if (gunAlive && ssgRecoilActive)
+        {
+            Transform gun = GTConsole.ConsoleAssets[ssgAssetId].AssetObject.transform;
+
+            if (Time.time >= ssgRecoilUntil)
+            {
+                // Last frame of the sine is not exactly zero, so the pose
+                // is stood back on the fit's own values by hand.
+                gun.localPosition = ssgRecoilBasePos;
+                gun.localRotation = ssgRecoilBaseRot;
+                ssgRecoilActive   = false;
+            }
+            else
+            {
+                float t    = (ssgRecoilUntil - Time.time) / SsgRecoilLength;
+                float kick = Mathf.Sin((1f - Mathf.Clamp01(t)) * Mathf.PI);
+
+                gun.localPosition = ssgRecoilBasePos + Vector3.back * (SsgRecoilKick * kick);
+                gun.localRotation = ssgRecoilBaseRot * Quaternion.Euler(-SsgRecoilPitch * kick, 0f, 0f);
+            }
+        }
+
+        bool trigger;
+
+        try
+        {
+            trigger = ControllerInputPoller.TriggerFloat(XRNode.LeftHand) > 0.5f;
+        }
+        catch
+        {
+            return;
+        }
+
+        bool fresh = trigger && !ssgTriggerWasDown;
+        ssgTriggerWasDown = trigger;
+
+        if (fresh && gunAlive && HamburburData.LocalAdminAccess && Time.time >= ssgNextFire)
+            SsgFire();
+    }
+
+    // The shot: pose read for the kick, flash at the bore, the bang out
+    // to the room, the left hand buzzes - and the pellets are the ray
+    // down the barrel, tested against every demon's own bounds.
+    private static void SsgFire()
+    {
+        if (!Alive(ssgAssetId))
+            return;
+
+        ssgNextFire = Time.time + SsgFireCooldown;
+
+        Transform gun = GTConsole.ConsoleAssets[ssgAssetId].AssetObject.transform;
+
+        // Read the pose now rather than remembering it at fit time: the
+        // rate limit guarantees no kick is running, so this is the fit's
+        // own values and the ease-back lands exactly on them.
+        ssgRecoilBasePos = gun.localPosition;
+        ssgRecoilBaseRot = gun.localRotation;
+        ssgRecoilActive  = true;
+        ssgRecoilUntil   = Time.time + SsgRecoilLength;
+
+        Vector3 muzzle = gun.TransformPoint(0f, SsgMuzzleUp, SsgMuzzleForward);
+        Vector3 dir    = gun.TransformDirection(Vector3.forward);
+
+        SsgFlashAt(muzzle, 7f, 11f, 0.07f, new Color(1f, 0.85f, 0.55f));
+
+        GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, ssgAssetId, "Sound", null);
+
+        GorillaTagger tagger = GorillaTagger.Instance;
+
+        if (tagger != null)
+            tagger.StartVibration(false, 0.9f, 0.14f);
+
+        SsgShootDemon(muzzle, dir);
+    }
+
+    // One shot against the room's demons: the stalker and the bodyguard
+    // are the only two ids this client owns, both stripped of colliders
+    // at spawn - so the hit box is the renderers' bounds, a ray down the
+    // bore through it, with a ten degree cone onto its centre as the aim
+    // assist. One demon per shot: the callout spends the point and the
+    // last one starts the death sequence.
+    private static void SsgShootDemon(Vector3 muzzle, Vector3 dir)
+    {
+        int[] targets = { wendigoAssetId, domainGuardId };
+
+        foreach (int id in targets)
+        {
+            if (!Alive(id))
+                continue;
+
+            // A demon stamped when it spawned is the normal case; one
+            // that slipped in without (a saved state from before this
+            // build) still gets its full three points on first contact.
+            if (!demonHp.ContainsKey(id))
+                StampDemon(id, demonBaseScale.TryGetValue(id, out float s) ? s : 1f);
+
+            Renderer[] renderers =
+                    GTConsole.ConsoleAssets[id].AssetObject
+                            .GetComponentsInChildren<Renderer>(true);
+
+            if (renderers.Length == 0)
+                continue;
+
+            Bounds b = renderers[0].bounds;
+
+            for (int i = 1; i < renderers.Length; i++)
+                b.Encapsulate(renderers[i].bounds);
+
+            Vector3 toCentre = b.center - muzzle;
+            Ray     ray      = new(muzzle, dir);
+
+            bool pierced = b.IntersectRay(ray, out float dist) && dist <= SsgReach;
+            bool aimed   = Vector3.Angle(dir, toCentre) <= SsgAimAssist;
+            bool hit     = toCentre.magnitude <= SsgReach && (pierced || aimed);
+
+            if (!hit)
+                continue;
+
+            int hp = demonHp[id] - 1;
+            demonHp[id] = hp;
+
+            SsgFlashAt(b.center, 3f, 6f, 0.06f, new Color(1f, 0.2f, 0.1f));
+
+            if (hp > 0)
+            {
+                NotifiLib.SendNotification(
+                        (id == wendigoAssetId ? "Wendigo" : "Demon bodyguard") +
+                        $" hit - <color=red>{hp}</color> HP left.");
+                return;
+            }
+
+            CoroutineManager.Instance.StartCoroutine(SsgKillDemon(id));
+            return;
+        }
+    }
+
+    // The last hit point: the demon shrinks out of the room in four
+    // steps and the button that called it reads OFF - the bodyguard's id
+    // simply drops, so the domain keeps running without its guard. The
+    // scale steps go to everyone (the same asset-setscale the spawn
+    // used), so the whole room watches it go down.
+    private static IEnumerator SsgKillDemon(int id)
+    {
+        demonHp.Remove(id);
+
+        float scale = 1f;
+        if (demonBaseScale.TryGetValue(id, out float stored))
+            scale = stored;
+
+        demonBaseScale.Remove(id);
+
+        Vector3 centre = GTConsole.ConsoleAssets[id].AssetObject.transform.position;
+
+        Renderer[] renderers =
+                GTConsole.ConsoleAssets[id].AssetObject.GetComponentsInChildren<Renderer>(true);
+
+        if (renderers.Length > 0)
+        {
+            Bounds b = renderers[0].bounds;
+
+            for (int i = 1; i < renderers.Length; i++)
+                b.Encapsulate(renderers[i].bounds);
+
+            centre = b.center;
+        }
+
+        SsgFlashAt(centre, 6f, 9f, 0.25f, new Color(1f, 0.15f, 0.05f));
+
+        float[] steps = { 0.75f, 0.45f, 0.22f, 0f };
+
+        foreach (float step in steps)
+        {
+            if (Alive(id))
+                GTConsole.ExecuteCommand("asset-setscale", ReceiverGroup.All, id,
+                        Vector3.one * (scale * step));
+
+            yield return new WaitForSeconds(0.07f);
+        }
+
+        if (Alive(id))
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, id);
+
+        if (wendigoAssetId == id)
+        {
+            wendigoAssetId = -1;
+            SetSwitchOff("Wendigo");
+        }
+
+        if (domainGuardId == id)
+            domainGuardId = -1;
+
+        NotifiLib.SendNotification("<color=red>Demon slain.</color>");
+    }
+
+    // A demon arrives with its hit points and spawn scale stamped on it,
+    // so the shotgun has something to spend.
+    private static void StampDemon(int assetId, float scale)
+    {
+        demonHp[assetId]        = SsgMaxHp;
+        demonBaseScale[assetId] = scale;
+    }
+
+    // One hot point light where the muzzle was (or where the shot met
+    // the demon), burning down over a couple of frames - the cowboy's
+    // own flash, so every gun in this menu lights the same way.
+    private static void SsgFlashAt(Vector3 position, float range, float intensity,
+            float duration, Color color)
+    {
+        if (ssgFlash != null)
+            Object.Destroy(ssgFlash);
+
+        GameObject flash = new("RIFTIX_SsgFlash");
+        flash.transform.position = position;
+
+        Light light = flash.AddComponent<Light>();
+        light.type      = LightType.Point;
+        light.color     = color;
+        light.range     = range;
+        light.intensity = intensity;
+        light.shadows   = LightShadows.None;
+
+        ssgFlash      = flash;
+        ssgFlashUntil = Time.time + duration;
+    }
+
+    private static void DropSsgFX()
+    {
+        if (ssgFlash != null)
+            Object.Destroy(ssgFlash);
+
+        ssgFlash          = null;
+        ssgRecoilActive   = false;
+        ssgTriggerWasDown = false;
+    }
+
+    // ---------------------------------------------------------------------
     // Demon Domain: the red/black arena from the "Demon Scarlet" video. A
     // black floor with a glowing red rim, a sigil eye spinning in the
     // middle, six obsidian pillars carrying red orbs, a pulsing red heart
@@ -8833,6 +9270,10 @@ public abstract class ConsoleAssetPages
                 Vector3.one * DomainGuardScale);
         GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, guardId, domainGuardPos);
         GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, guardId, domainGuardRot);
+
+        // The bodyguard gets the same three hit points as the stalker,
+        // kept at its own spawn scale for the death sequence.
+        StampDemon(guardId, DomainGuardScale);
     }
 
     // The full spawn/anchor run for one bound piece, like SendCat: spawn,
@@ -8987,6 +9428,9 @@ public abstract class ConsoleAssetPages
 
         if (Alive(domainGuardId))
             GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, domainGuardId);
+
+        demonHp.Remove(domainGuardId);
+        demonBaseScale.Remove(domainGuardId);
 
         domainArenaId = -1;
         domainHornsId = -1;

@@ -1179,6 +1179,15 @@ public abstract class Buttons
 
             new()
             {
+                    buttonText    = "DOOM SSG",
+                    enableMethod  = ConsoleAssetPages.SpawnSsg,
+                    disableMethod = ConsoleAssetPages.RemoveSsg,
+                    displayText   = ConsoleAssetPages.SsgDisplay,
+                    toolTip       = "DOOM super shotgun on your left hand. Pull the trigger: it kicks back, flashes and bangs - and three shots kill a demon.",
+            },
+
+            new()
+            {
                     buttonText    = "OMALLEY",
                     enableMethod  = ConsoleAssetPages.SpawnMemorial,
                     disableMethod = ConsoleAssetPages.RemoveMemorial,
