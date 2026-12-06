@@ -1197,6 +1197,15 @@ public abstract class Buttons
 
             new()
             {
+                    buttonText    = "DOOM Shield",
+                    enableMethod  = ConsoleAssetPages.SpawnShield,
+                    disableMethod = ConsoleAssetPages.RemoveShield,
+                    displayText   = ConsoleAssetPages.ShieldDisplay,
+                    toolTip       = "DOOM - The Dark Ages saw shield on your left hand. The blade rings spin on their own.",
+            },
+
+            new()
+            {
                     buttonText    = "OMALLEY",
                     enableMethod  = ConsoleAssetPages.SpawnMemorial,
                     disableMethod = ConsoleAssetPages.RemoveMemorial,

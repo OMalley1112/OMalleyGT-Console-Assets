@@ -7563,6 +7563,7 @@ public abstract class ConsoleAssetPages
         SetSwitchOff("Wendigo");
         SetSwitchOff("Demon Domain");
         SetSwitchOff("DOOM SSG");
+        SetSwitchOff("DOOM Shield");
 
         pictureAssetId    = -1;
         hammerAssetId     = -1;
@@ -7603,6 +7604,11 @@ public abstract class ConsoleAssetPages
         // of ball, spark and beam in the air go with the room.
         bfgAssetId = -1;
         DropBfgFX();
+
+        // The shield likewise: its id goes with the room that held the
+        // asset. Nothing else to drop - the saw spin is baked into the
+        // bundle and stops with the instance.
+        shieldAssetId = -1;
 
         // The domain's four assets live in the room too; the black paint
         // on this client's rig does not, so it goes back up here.
@@ -9985,6 +9991,136 @@ public abstract class ConsoleAssetPages
         bfgShock         = null;
         bfgRecoilActive  = false;
         bfgTriggerWasDown = false;
+    }
+
+    // ---------------------------------------------------------------------
+    // The DOOM - The Dark Ages saw shield, built by BuildShieldBundle in
+    // the 6000.2.9f1 bundle project and committed under bundles/riftix_
+    // shield. Same Console asset run as the scythe (spawn, colliders out,
+    // left-hand anchor, world-space palm fit, 12 s re-fit for late
+    // downloaders) - but nothing to tick: the two saw rings are a baked
+    // looping clip on the wrapper, so every client spins them locally the
+    // moment the bundle lands. The wrapper's origin is already the middle
+    // of the grip bar and its +Z is the green face, so the fit only puts
+    // the palm on the grip and turns the face where you look.
+    // ---------------------------------------------------------------------
+
+    private const string ShieldBundle = "riftix_shield";
+    private const string ShieldAsset  = "ShieldRiftix";
+
+    // BindObject's anchor slots: 0 head, 1 left hand, 2 right hand, 3 body.
+    private const int ShieldAnchor = 1;
+
+    private static int shieldAssetId = -1;
+
+    public static string ShieldDisplay()
+    {
+        ButtonInfo button = Buttons.GetIndex("DOOM Shield");
+
+        return
+                $"DOOM Shield: {(button != null && button.enabled
+                                              ? "<color=green>ON</color>"
+                                              : "<color=red>OFF</color>")}";
+    }
+
+    public static void SpawnShield()
+    {
+        if (!CanSpawn(out string reason))
+        {
+            SetSwitchOff("DOOM Shield");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification(reason);
+
+            return;
+        }
+
+        if (shieldAssetId >= 0)
+            return;
+
+        shieldAssetId = GTConsole.GetFreeAssetID();
+
+        // Spawn first; every command after it waits for the asset to exist
+        // (Console gives each one up to ten seconds). Left hand, colliders
+        // out - a held collider lets you climb your own gear. No playsound:
+        // the spin is baked into the bundle and runs on every client by
+        // itself.
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, ShieldBundle, ShieldAsset,
+                shieldAssetId);
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, shieldAssetId);
+        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, shieldAssetId, ShieldAnchor,
+                PhotonNetwork.LocalPlayer.ActorNumber);
+        GTConsole.ExecuteCommand("asset-setlocalposition", ReceiverGroup.All, shieldAssetId,
+                Vector3.zero);
+        GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.All, shieldAssetId,
+                Quaternion.identity);
+
+        NotifiLib.SendNotification("DOOM shield on. Left hand - saws spinning.");
+
+        CoroutineManager.Instance.StartCoroutine(ResendShield());
+        CoroutineManager.Instance.StartCoroutine(FitShield());
+    }
+
+    public static void RemoveShield()
+    {
+        if (Alive(shieldAssetId))
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, shieldAssetId);
+
+        shieldAssetId = -1;
+    }
+
+    // Anyone still downloading the bundle when the spawn burst went out
+    // drops the follow-ups, so re-anchor twelve seconds later and fit
+    // again - the scythe's resend, verbatim.
+    private static IEnumerator ResendShield()
+    {
+        int id = shieldAssetId;
+
+        yield return new WaitForSeconds(12f);
+
+        if (!Alive(id) || shieldAssetId != id)
+            yield break;
+
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, id);
+        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, id, ShieldAnchor,
+                PhotonNetwork.LocalPlayer.ActorNumber);
+        CoroutineManager.Instance.StartCoroutine(FitShield());
+    }
+
+    // The wrapper's origin is the middle of the grip bar, so the palm IS
+    // the target point (the BFG's fit does the same on the other hand);
+    // the face (+Z in the wrapper, the builder's own alignment) turns to
+    // where you look with no extra yaw. One shot: the anchor keeps the
+    // pose afterwards as the hand moves.
+    private static IEnumerator FitShield()
+    {
+        int assetId = shieldAssetId;
+
+        float giveUp = Time.time + 15f;
+
+        while (!Alive(assetId) && Time.time < giveUp)
+            yield return null;
+
+        if (!Alive(assetId) || shieldAssetId != assetId)
+            yield break;
+
+        // Anchor commands land first (Console runs commands in order).
+        yield return null;
+        yield return null;
+
+        VRRig localRig = VRRig.LocalRig;
+
+        if (localRig == null || localRig.headMesh == null ||
+            localRig.leftHandTransform == null || localRig.leftHandTransform.parent == null)
+            yield break;
+
+        Transform hand = localRig.leftHandTransform.parent;
+        Transform head = localRig.headMesh.transform;
+
+        Quaternion worldRotation = Quaternion.Euler(0f, head.eulerAngles.y, 0f);
+        Vector3    worldCentre   = hand.position;
+
+        FitOneCat(assetId, hand, worldCentre, worldRotation);
     }
 
     // ---------------------------------------------------------------------
