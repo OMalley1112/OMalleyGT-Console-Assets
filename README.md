@@ -24,7 +24,7 @@ this repo is the self-contained copy of the assets and their code.
 | Bundle | What it is |
 | --- | --- |
 | `cowboy_set` | Cowboy hat on your head, Schofield on your right hand - pull the trigger to fire |
-| `domain` | Demon Domain: red-black arena, spinning sigil, obsidian pillars, ember light - plus devil horns and a crucible sword for you |
+| `hell domain` | Demon Domain: red-black arena, spinning sigil, obsidian pillars, ember light - plus devil horns and a crucible sword for you |
 | `logo_joind` | Jurassic-style logo that rides your hand with its song |
 | `mahoraga` | Mahoraga stands behind you; punch its body and the wheel spins up and rings |
 | `peak2026` | The 2026 Peak portrait screen: streams its song video with sixteen poster cards orbiting it |
