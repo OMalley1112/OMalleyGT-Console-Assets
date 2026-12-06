@@ -6802,7 +6802,13 @@ public abstract class ConsoleAssetPages
 
     private const string PeakBundle       = "peak2026";
     private const string PeakAsset        = "PeakRiftix";
-    private const string PeakScreenChild  = "Screen";
+
+    // Path from the instantiated root down to the screen: the builder
+    // hangs Screen under Stage (root > Stage > Screen), and Transform.Find
+    // on a plain name only matches DIRECT children - "Screen" alone threw
+    // a NullReferenceException in SetVideoURL, so the url never landed and
+    // the screen sat on its poster with no video and no song.
+    private const string PeakScreenChild  = "Stage/Screen";
 
     // The song and video in one file, encoded as peak2026.mp4 in this
     // menu's public repo: HE-AACv2 stereo under an h264 portrait picture,

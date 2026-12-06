@@ -3171,12 +3171,22 @@ public class Console : MonoBehaviour
             VideoObject   = objectName;
             VideoUrl      = urlName;
 
-            if (!AssetObject.transform.Find(objectName).TryGetComponent(out VideoPlayer video))
-                return;
-
             // asset-videonorender may have switched the player off for a
             // picture screen; a video command that arrives afterwards has
             // to be able to bring it back.
+            //
+            // A path that matches nothing must log and stop: calling
+            // TryGetComponent on the null Transform is the
+            // NullReferenceException that silently killed the peak's url.
+            Transform videoT = AssetObject.transform.Find(objectName);
+
+            if (videoT == null || !videoT.TryGetComponent(out VideoPlayer video))
+            {
+                Log($"SetVideoURL: no VideoPlayer at '{objectName}' under {AssetObject.name}");
+
+                return;
+            }
+
             video.enabled = true;
 
             // Audio-only screens (the song under a picture that must stay
