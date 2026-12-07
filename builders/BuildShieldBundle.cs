@@ -405,6 +405,9 @@ public static class BuildShieldBundle
 
         if (source.clip == null)
             Debug.LogError("SHIELD: chainsaw clip missing at " + AudioPath);
+        else
+            Debug.Log("SHIELD chainsaw clip: " + source.clip.length.ToString("0.00") +
+                      "s " + source.clip.frequency + "Hz");
 
         PrefabUtility.SaveAsPrefabAsset(root, PrefabPath);
         Object.DestroyImmediate(root);

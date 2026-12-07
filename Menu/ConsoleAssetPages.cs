@@ -7608,9 +7608,14 @@ public abstract class ConsoleAssetPages
         // The shield likewise: its id goes with the room that held the
         // asset, and the trigger edges that were driving the spin go
         // with it - a stale "running" would swallow the next press.
+        // The grip edge and the flight flag too: a throw in the air
+        // when the room dies must not come back to bite the next one.
         shieldAssetId         = -1;
         shieldTriggerWasHeld  = false;
         shieldSpinRunning     = false;
+        shieldGripWasHeld     = false;
+        shieldFlying          = false;
+        shieldThrowEpoch++;
 
         // The domain's four assets live in the room too; the black paint
         // on this client's rig does not, so it goes back up here.
@@ -10024,6 +10029,20 @@ public abstract class ConsoleAssetPages
     private static int  shieldAssetId = -1;
     private static bool shieldTriggerWasHeld;
     private static bool shieldSpinRunning;
+    private static bool shieldGripWasHeld;
+
+    // Flight state for the throw: while this is up, ShieldThrow owns the
+    // pose and the fit backs off. The epoch goes up on every spawn,
+    // throw and removal so a stale flight coroutine from a dead shield
+    // can never drive a new one (GetFreeAssetID reuses ids).
+    private static bool shieldFlying;
+    private static int  shieldThrowEpoch;
+
+    // Throttles for the network half of the pose: the local transform
+    // is written every frame, the room hears about it a few times a
+    // second at rest and twenty times a second in the air.
+    private static float shieldNextFitSync;
+    private static float shieldNextFlySync;
 
     public static string ShieldDisplay()
     {
@@ -10067,13 +10086,16 @@ public abstract class ConsoleAssetPages
         GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.All, shieldAssetId,
                 Quaternion.identity);
 
-        NotifiLib.SendNotification("DOOM shield on. Left hand - hold trigger to rev.");
+        NotifiLib.SendNotification("DOOM shield on. Left hand - hold trigger to rev, press grip to throw.");
 
         shieldTriggerWasHeld = false;
         shieldSpinRunning     = false;
+        shieldGripWasHeld     = false;
+        shieldFlying          = false;
+        shieldThrowEpoch++;
+        shieldNextFitSync     = 0f;
 
         CoroutineManager.Instance.StartCoroutine(ResendShield());
-        CoroutineManager.Instance.StartCoroutine(FitShield());
     }
 
     public static void RemoveShield()
@@ -10084,19 +10106,27 @@ public abstract class ConsoleAssetPages
         shieldAssetId = -1;
         shieldTriggerWasHeld = false;
         shieldSpinRunning     = false;
+        shieldGripWasHeld     = false;
+        shieldFlying          = false;
+        shieldThrowEpoch++;
     }
 
     // Left trigger, held: rings spin + chainsaw loops. Letting go plays
     // Idle (the controller's empty default - no stopanimation command
     // exists) and stops the sound. Edge-triggered so a held trigger
-    // sends nothing twice, admin-gated like the BFG's fire.
+    // sends nothing twice, admin-gated like the BFG's fire. Left grip
+    // pressed: the DOOM throw. The disc is also re-fitted here every
+    // frame - see ShieldFitOnce - because a one-shot fit lands the
+    // shield somewhere else every VR session.
     public static void ShieldTick()
     {
         bool held;
+        bool grip;
 
         try
         {
             held = ControllerInputPoller.TriggerFloat(XRNode.LeftHand) > 0.5f;
+            grip = ControllerInputPoller.instance.leftControllerGripFloat > 0.5f;
         }
         catch
         {
@@ -10107,9 +10137,28 @@ public abstract class ConsoleAssetPages
         bool released = !held && shieldTriggerWasHeld;
         shieldTriggerWasHeld = held;
 
+        bool gripPressed = grip && !shieldGripWasHeld;
+        shieldGripWasHeld = grip;
+
         if (!Alive(shieldAssetId))
         {
             shieldSpinRunning = false;
+            return;
+        }
+
+        // Mid-throw, ShieldThrow writes the pose; otherwise the fit
+        // owns it - and it runs every frame, because the anchor's rest
+        // pose differs per session and a single fit could not be
+        // trusted to land in the same place twice.
+        if (shieldFlying)
+            return;
+
+        ShieldFitOnce(shieldAssetId);
+
+        if (gripPressed && HamburburData.LocalAdminAccess)
+        {
+            CoroutineManager.Instance.StartCoroutine(ShieldThrow(shieldAssetId));
+
             return;
         }
 
@@ -10148,36 +10197,42 @@ public abstract class ConsoleAssetPages
         GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, id);
         GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, id, ShieldAnchor,
                 PhotonNetwork.LocalPlayer.ActorNumber);
-        CoroutineManager.Instance.StartCoroutine(FitShield());
+
+        // The re-anchor swaps the parent under the pose; the per-frame
+        // fit in ShieldTick recomputes against it, and this clears the
+        // sync throttle so the room hears the corrected pose at once.
+        shieldNextFitSync = 0f;
     }
 
     // The wrapper's origin is the middle of the grip bar, so the palm IS
     // the target point (the BFG's fit does the same on the other hand).
     // The face (+Z in the wrapper) is turned 90 degrees off the look
     // direction: it points out to the side, so the disc runs along the
-    // hanging arm instead of standing off the back of the hand. One
-    // shot: the anchor keeps the pose afterwards as the hand moves.
-    private static IEnumerator FitShield()
+    // hanging arm instead of standing off the back of the hand.
+    //
+    // This runs every frame, not once: the anchor is live VR tracking,
+    // so a pose fitted at spawn landed the shield somewhere else each
+    // session (fine on PC, different place every time in the headset).
+    // Computing against the asset's REAL parent every call makes the
+    // pose the same everywhere. The local write is free; the room gets
+    // the pose four times a second (the joiner sync reads the live
+    // transform, so late arrivals follow too).
+    private static void ShieldFitOnce(int assetId)
     {
-        int assetId = shieldAssetId;
+        if (!Alive(assetId))
+            return;
 
-        float giveUp = Time.time + 15f;
+        Transform assetT = GTConsole.ConsoleAssets[assetId].AssetObject.transform;
+        Transform parent = assetT.parent;
 
-        while (!Alive(assetId) && Time.time < giveUp)
-            yield return null;
-
-        if (!Alive(assetId) || shieldAssetId != assetId)
-            yield break;
-
-        // Anchor commands land first (Console runs commands in order).
-        yield return null;
-        yield return null;
+        if (parent == null)
+            return;
 
         VRRig localRig = VRRig.LocalRig;
 
         if (localRig == null || localRig.headMesh == null ||
             localRig.leftHandTransform == null || localRig.leftHandTransform.parent == null)
-            yield break;
+            return;
 
         Transform hand = localRig.leftHandTransform.parent;
         Transform head = localRig.headMesh.transform;
@@ -10185,7 +10240,291 @@ public abstract class ConsoleAssetPages
         Quaternion worldRotation = Quaternion.Euler(0f, head.eulerAngles.y - 90f, 0f);
         Vector3    worldCentre   = hand.position;
 
-        FitOneCat(assetId, hand, worldCentre, worldRotation);
+        Vector3    localPos = parent.InverseTransformPoint(worldCentre);
+        Quaternion localRot = Quaternion.Inverse(parent.rotation) * worldRotation;
+
+        assetT.localPosition = localPos;
+        assetT.localRotation = localRot;
+
+        if (Time.time < shieldNextFitSync)
+            return;
+
+        shieldNextFitSync = Time.time + 0.25f;
+
+        GTConsole.ExecuteCommand("asset-setlocalposition", ReceiverGroup.Others, assetId, localPos);
+        GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.Others, assetId, localRot);
+    }
+
+    // The same parent-space conversion with the world pose handed in:
+    // while it flies, the throw owns where the disc is. Goes out to the
+    // room every frame it can (throttled to twenty a second) - at
+    // eleven metres a second anything slower reads as teleporting.
+    private static void ShieldFlyPose(int assetId, Vector3 worldPos, Quaternion worldRot)
+    {
+        if (!Alive(assetId))
+            return;
+
+        Transform assetT = GTConsole.ConsoleAssets[assetId].AssetObject.transform;
+        Transform parent = assetT.parent;
+
+        if (parent == null)
+        {
+            assetT.position = worldPos;
+            assetT.rotation = worldRot;
+        }
+        else
+        {
+            assetT.localPosition = parent.InverseTransformPoint(worldPos);
+            assetT.localRotation = Quaternion.Inverse(parent.rotation) * worldRot;
+        }
+
+        if (Time.time < shieldNextFlySync)
+            return;
+
+        shieldNextFlySync = Time.time + 0.05f;
+
+        GTConsole.ExecuteCommand("asset-setlocalposition", ReceiverGroup.Others, assetId,
+                assetT.localPosition);
+        GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.Others, assetId,
+                assetT.localRotation);
+    }
+
+    // The DOOM throw, on the left grip: out of the palm wherever you
+    // are looking, bounding off the hard surfaces it meets - every
+    // bounce spends a spark burst on the wall - and once the speed is
+    // spent it boomerangs back into the live hand, where the fit takes
+    // the pose over again. The rings stay spun and the saw keeps
+    // screaming the whole way out; the catch gives the sound back to
+    // whoever holds the trigger. Admin-gated like the rest of it.
+    private static IEnumerator ShieldThrow(int assetId)
+    {
+        if (!Alive(assetId) || shieldAssetId != assetId)
+            yield break;
+
+        int epoch = ++shieldThrowEpoch;
+        shieldFlying = true;
+
+        VRRig localRig = VRRig.LocalRig;
+
+        if (localRig == null || localRig.headMesh == null ||
+            localRig.leftHandTransform == null || localRig.leftHandTransform.parent == null ||
+            !Alive(assetId) || shieldAssetId != assetId)
+        {
+            shieldFlying = false;
+
+            yield break;
+        }
+
+        Transform hand = localRig.leftHandTransform.parent;
+        Transform head = localRig.headMesh.transform;
+
+        Vector3 pos = GTConsole.ConsoleAssets[assetId].AssetObject.transform.position;
+
+        Vector3 dir = head.forward;
+        dir.y = Mathf.Clamp(dir.y + 0.08f, -0.7f, 0.7f);
+        dir.Normalize();
+
+        Vector3 vel = dir * 11f;
+
+        // Rev for the flight whatever the trigger says: rings Spin,
+        // saw loops. The catch decides who owns the sound after.
+        if (!shieldSpinRunning)
+        {
+            shieldSpinRunning = true;
+
+            GTConsole.ExecuteCommand("asset-playanimation", ReceiverGroup.All, assetId,
+                    ShieldAnimChild, "Spin");
+            GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, assetId,
+                    ShieldSoundChild, null);
+        }
+
+        float born    = Time.time;
+        int   bounces = 0;
+
+        // Outbound: bound while there is speed in it - up to three
+        // walls, or until a bounce comes back too slow to bother with.
+        while (Alive(assetId) && shieldAssetId == assetId && epoch == shieldThrowEpoch &&
+               Time.time - born < 5f)
+        {
+            float step = vel.magnitude * Time.deltaTime;
+
+            if (step > 0.001f &&
+                Physics.Raycast(pos, vel.normalized, out RaycastHit hit, step + 0.03f,
+                                ConsoleUtils.NoInvisLayerMask()))
+            {
+                ShieldSparkBurst(hit.point, hit.normal);
+                bounces++;
+
+                pos = hit.point + hit.normal * 0.05f;
+
+                Vector3 bounced = Vector3.Reflect(vel, hit.normal) * 0.6f;
+
+                if (bounces >= 3 || bounced.magnitude < 3.5f)
+                    break;
+
+                vel = bounced;
+            }
+            else
+            {
+                pos += vel * Time.deltaTime;
+            }
+
+            ShieldFlyPose(assetId, pos, ShieldFlyRotation(vel, Time.time * 540f));
+            yield return null;
+        }
+
+        if (!Alive(assetId) || shieldAssetId != assetId || epoch != shieldThrowEpoch)
+        {
+            shieldFlying = false;
+
+            yield break;
+        }
+
+        // Home: a quick arc back into the hand it left.
+        Vector3 from = pos;
+        float   t    = 0f;
+
+        while (Alive(assetId) && shieldAssetId == assetId && epoch == shieldThrowEpoch && t < 1f)
+        {
+            t += Time.deltaTime / 0.65f;
+
+            Vector3 target = hand.position;
+            Vector3 mid    = (from + target) * 0.5f + Vector3.up * 0.7f;
+            float   k      = Mathf.Clamp01(t);
+
+            pos = (1f - k) * (1f - k) * from + 2f * (1f - k) * k * mid + k * k * target;
+
+            Vector3 toTarget = target - pos;
+
+            ShieldFlyPose(assetId, pos,
+                    toTarget.sqrMagnitude > 0.0001f
+                            ? ShieldFlyRotation(toTarget, Time.time * 540f)
+                            : ShieldFlyRotation(vel, Time.time * 540f));
+
+            yield return null;
+        }
+
+        // Caught: the fit owns the pose again from the next frame, and
+        // the sound goes back to the trigger.
+        shieldFlying      = false;
+        shieldNextFitSync = 0f;
+
+        if (!Alive(assetId) || shieldAssetId != assetId || epoch != shieldThrowEpoch)
+            yield break;
+
+        bool stillHeld;
+
+        try
+        {
+            stillHeld = ControllerInputPoller.TriggerFloat(XRNode.LeftHand) > 0.5f;
+        }
+        catch
+        {
+            stillHeld = false;
+        }
+
+        if (!stillHeld && shieldSpinRunning)
+        {
+            shieldSpinRunning = false;
+
+            GTConsole.ExecuteCommand("asset-playanimation", ReceiverGroup.All, assetId,
+                    ShieldAnimChild, "Idle");
+            GTConsole.ExecuteCommand("asset-stopsound", ReceiverGroup.All, assetId,
+                    ShieldSoundChild);
+        }
+    }
+
+    // Face along the flight (the wrapper's +Z is the face), rolled on
+    // that axis so the disc spins like a blade through the air.
+    private static Quaternion ShieldFlyRotation(Vector3 direction, float rollDeg)
+    {
+        Vector3 fwd = direction.sqrMagnitude > 0.0001f ? direction.normalized : Vector3.forward;
+        Vector3 upRef = Mathf.Abs(Vector3.Dot(fwd, Vector3.up)) > 0.98f
+                                ? Vector3.forward
+                                : Vector3.up;
+
+        return Quaternion.LookRotation(fwd, upRef) * Quaternion.Euler(0f, 0f, rollDeg);
+    }
+
+    // Metal on metal: a fist of hot sparks wherever the shield lands,
+    // plus a short warm flash so the bounce reads in a dark arena. Both
+    // one-shot - sparks live under a second, the flash under two
+    // tenths - so a three-bounce throw leaves nothing behind.
+    private static void ShieldSparkBurst(Vector3 point, Vector3 normal)
+    {
+        GameObject burst = new("RIFTIX_ShieldSparks");
+        burst.transform.position = point + normal * 0.02f;
+
+        ParticleSystem ps = burst.AddComponent<ParticleSystem>();
+
+        ParticleSystem.MainModule main = ps.main;
+        main.loop            = false;
+        main.playOnAwake     = true;
+        main.startLifetime   = new ParticleSystem.MinMaxCurve(0.2f, 0.55f);
+        main.startSpeed      = new ParticleSystem.MinMaxCurve(2.2f, 6f);
+        main.startSize       = new ParticleSystem.MinMaxCurve(0.01f, 0.035f);
+        main.startColor      = new Color(1f, 0.93f, 0.7f);
+        main.maxParticles    = 90;
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+        main.gravityModifier = 1.1f;
+
+        ParticleSystem.EmissionModule emission = ps.emission;
+        emission.rateOverTime = 0f;
+        emission.SetBursts(new[] { new ParticleSystem.Burst(0f, (short)70) });
+
+        // A small sphere: the sparks scatter off the surface instead of
+        // fanning off in one pre-set direction.
+        ParticleSystem.ShapeModule shape = ps.shape;
+        shape.shapeType = ParticleSystemShapeType.Sphere;
+        shape.radius    = 0.04f;
+
+        ParticleSystem.ColorOverLifetimeModule colorOverLife = ps.colorOverLifetime;
+        colorOverLife.enabled = true;
+
+        Gradient gradient = new();
+        gradient.SetKeys(
+                new[]
+                {
+                        new GradientColorKey(Color.white, 0f),
+                        new GradientColorKey(new Color(1f, 0.85f, 0.4f), 0.45f),
+                        new GradientColorKey(new Color(1f, 0.35f, 0.08f), 1f),
+                },
+                new[]
+                {
+                        new GradientAlphaKey(1f, 0f), new GradientAlphaKey(0.8f, 0.5f),
+                        new GradientAlphaKey(0f, 1f),
+                });
+        colorOverLife.color = new ParticleSystem.MinMaxGradient(gradient);
+
+        ParticleSystemRenderer burstRenderer = burst.GetComponent<ParticleSystemRenderer>();
+
+        Shader burstShader =
+                Shader.Find("Universal Render Pipeline/Particles/Unlit")
+                ?? Shader.Find("Universal Render Pipeline/Particles/Lit")
+                ?? Shader.Find("Particles/Standard Unlit")
+                ?? Shader.Find("Legacy Shaders/Particles/Alpha Blended")
+                ?? Shader.Find("Sprites/Default");
+
+        if (burstShader != null)
+        {
+            Material burstMaterial = new(burstShader);
+            burstMaterial.mainTexture = GetSteamParticleTexture();
+            burstRenderer.material    = burstMaterial;
+        }
+
+        Object.Destroy(burst, 1f);
+
+        GameObject flash = new("RIFTIX_ShieldSparkFlash");
+        flash.transform.position = point + normal * 0.06f;
+
+        Light light = flash.AddComponent<Light>();
+        light.type      = LightType.Point;
+        light.color     = new Color(1f, 0.75f, 0.35f);
+        light.range     = 2.6f;
+        light.intensity = 4.5f;
+        light.shadows   = LightShadows.None;
+
+        Object.Destroy(flash, 0.18f);
     }
 
     // ---------------------------------------------------------------------
