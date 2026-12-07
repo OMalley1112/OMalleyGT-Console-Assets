@@ -7615,7 +7615,10 @@ public abstract class ConsoleAssetPages
         shieldSpinRunning     = false;
         shieldGripWasHeld     = false;
         shieldFlying          = false;
+        shieldGrabbed         = false;
+        shieldHandleRestKnown = false;
         shieldThrowEpoch++;
+        shieldHandleEpoch++;
 
         // The domain's four assets live in the room too; the black paint
         // on this client's rig does not, so it goes back up here.
@@ -10004,14 +10007,25 @@ public abstract class ConsoleAssetPages
     // The DOOM - The Dark Ages saw shield, built by BuildShieldBundle in
     // the 6000.2.9f1 bundle project and committed under bundles/riftix_
     // shield. Same Console asset run as the scythe (spawn, colliders out,
-    // left-hand anchor, world-space palm fit, 12 s re-fit for late
-    // downloaders) plus one tick: the saw rings sit in an Animator's Idle
-    // state until the left trigger is held, which plays Spin and the
-    // chainsaw loop on the Sound child; letting go plays Idle (the empty
-    // default state - there is no stopanimation command) and stops the
-    // sound. The wrapper's origin is already the middle of the grip bar
-    // and its +Z is the face, so the fit puts the palm on the grip and
-    // turns the face out to the side of the arm.
+    // left-hand anchor, 12 s re-anchor for late downloaders) plus a tick
+    // that owns everything else:
+    //   - the pose is re-fitted EVERY frame (a one-shot fit landed the
+    //     shield somewhere else every VR session), the room hears it
+    //     four times a second;
+    //   - left trigger held = rings Spin + the real chainsaw loop on
+    //     the Sound child, release = Idle (the empty default state -
+    //     there is no stopanimation command) and the sound stops;
+    //   - left grip pressed = the handle latch swings open through
+    //     asset-submove (the Animator never binds the bone, so the
+    //     rings keep spinning under it) and the fit stands down: the
+    //     shield goes rigid to the controller, aimable at any angle;
+    //   - grip released = latch closes and it throws along its own
+    //     face, bounding off up to three hard surfaces with a spark
+    //     burst and a light flash on each, then boomerangs home;
+    //   - a revving disc held against a wall grinds sparks too.
+    // The wrapper's origin is the middle of the grip bar and its +Z
+    // is the face, so the fit puts the palm on the grip and turns the
+    // face out to the side of the arm.
     // ---------------------------------------------------------------------
 
     private const string ShieldBundle = "riftix_shield";
@@ -10022,6 +10036,18 @@ public abstract class ConsoleAssetPages
     // (asset-playsound / asset-stopsound).
     private const string ShieldAnimChild   = "shield";
     private const string ShieldSoundChild  = "Sound";
+
+    // The grip bar's root bone, reached by asset-submove. The
+    // Animator's clips never bind it, so the latch runs beside the
+    // Spin state instead of through it.
+    private const string ShieldHandlePath =
+            "shield/Joints/origin/handle_attachment_part01_md/handle_part02_md";
+
+    // Latch swing from the prefab dump: the bar hangs down from its
+    // root at the shield's mid-plane, and -30 about the wrapper's X
+    // kicks the free end forward (+Z) - away from the back plate,
+    // short of the face, clipping nothing.
+    private const float ShieldHandleOpenDeg = -30f;
 
     // BindObject's anchor slots: 0 head, 1 left hand, 2 right hand, 3 body.
     private const int ShieldAnchor = 1;
@@ -10043,6 +10069,26 @@ public abstract class ConsoleAssetPages
     // second at rest and twenty times a second in the air.
     private static float shieldNextFitSync;
     private static float shieldNextFlySync;
+
+    // Grab state: while the grip is held the handle is open and the
+    // shield is rigid to the controller - the fit backs off, so it
+    // aims anywhere and waves with the arm. Letting go closes the
+    // handle and shoots it out along its own face. The handle epoch
+    // kills a latch anim that a quick re-grip has overtaken.
+    private static bool   shieldGrabbed;
+    private static bool   shieldHandleRestKnown;
+    private static int    shieldHandleEpoch;
+    private static Quaternion shieldHandleRestLocal;
+
+    // A revving disc pressed into hard geometry throws sparks; the
+    // throttle keeps a wall grind to a burst a few times a second.
+    private static float shieldNextWallSpark;
+
+    // The spark FX, built once at spawn instead of at the first wall:
+    // Shader.Find, the particle texture and the whole ParticleSystem
+    // setup mid-flight is the stutter the first bounce used to cost.
+    private static Material   shieldSparkMaterial;
+    private static GameObject shieldSparkTemplate;
 
     public static string ShieldDisplay()
     {
@@ -10086,14 +10132,22 @@ public abstract class ConsoleAssetPages
         GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.All, shieldAssetId,
                 Quaternion.identity);
 
-        NotifiLib.SendNotification("DOOM shield on. Left hand - hold trigger to rev, press grip to throw.");
+        NotifiLib.SendNotification("DOOM shield on. Left hand - trigger revs the saw, grip holds the handle, let go to throw.");
 
         shieldTriggerWasHeld = false;
         shieldSpinRunning     = false;
         shieldGripWasHeld     = false;
         shieldFlying          = false;
+        shieldGrabbed         = false;
+        shieldHandleRestKnown = false;
         shieldThrowEpoch++;
+        shieldHandleEpoch++;
         shieldNextFitSync     = 0f;
+        shieldNextWallSpark   = 0f;
+
+        // Warm the spark FX now so the first wall hit of a flight
+        // costs nothing.
+        WarmShieldFX();
 
         CoroutineManager.Instance.StartCoroutine(ResendShield());
     }
@@ -10108,16 +10162,24 @@ public abstract class ConsoleAssetPages
         shieldSpinRunning     = false;
         shieldGripWasHeld     = false;
         shieldFlying          = false;
+        shieldGrabbed         = false;
+        shieldHandleRestKnown = false;
         shieldThrowEpoch++;
+        shieldHandleEpoch++;
     }
 
     // Left trigger, held: rings spin + chainsaw loops. Letting go plays
     // Idle (the controller's empty default - no stopanimation command
     // exists) and stops the sound. Edge-triggered so a held trigger
-    // sends nothing twice, admin-gated like the BFG's fire. Left grip
-    // pressed: the DOOM throw. The disc is also re-fitted here every
-    // frame - see ShieldFitOnce - because a one-shot fit lands the
-    // shield somewhere else every VR session.
+    // sends nothing twice, admin-gated like the BFG's fire.
+    //
+    // Left grip: pressed grabs the handle (it swings open - hold it as
+    // long as you like), released closes it and shoots the shield out
+    // along its own face, so any angle you were pointing it at is the
+    // angle it leaves at. While grabbed the fit stands down and the
+    // shield is rigid to the controller: aim it anywhere, wave it up
+    // and down and side to side. A revving disc also throws sparks off
+    // hard geometry it is pressed into.
     public static void ShieldTick()
     {
         bool held;
@@ -10137,31 +10199,30 @@ public abstract class ConsoleAssetPages
         bool released = !held && shieldTriggerWasHeld;
         shieldTriggerWasHeld = held;
 
-        bool gripPressed = grip && !shieldGripWasHeld;
+        bool gripPressed  = grip && !shieldGripWasHeld;
+        bool gripReleased = !grip && shieldGripWasHeld;
         shieldGripWasHeld = grip;
 
         if (!Alive(shieldAssetId))
         {
             shieldSpinRunning = false;
+            shieldGrabbed     = false;
+
             return;
         }
 
-        // Mid-throw, ShieldThrow writes the pose; otherwise the fit
-        // owns it - and it runs every frame, because the anchor's rest
-        // pose differs per session and a single fit could not be
-        // trusted to land in the same place twice.
+        // Mid-throw, ShieldThrow owns the pose and the grip edges: a
+        // catch has to happen out of the air, not by mashing grip.
         if (shieldFlying)
             return;
 
-        ShieldFitOnce(shieldAssetId);
+        // Held and revving: the spinning disc grinds sparks off the
+        // wall it is pressed into, like the saw biting metal.
+        if (shieldSpinRunning)
+            ShieldWallSparks(shieldAssetId);
 
-        if (gripPressed && HamburburData.LocalAdminAccess)
-        {
-            CoroutineManager.Instance.StartCoroutine(ShieldThrow(shieldAssetId));
-
-            return;
-        }
-
+        // Trigger edges first: a squeeze of grip and trigger in the
+        // same frame must not eat the rev.
         if (pressed && !shieldSpinRunning && HamburburData.LocalAdminAccess)
         {
             shieldSpinRunning = true;
@@ -10180,11 +10241,40 @@ public abstract class ConsoleAssetPages
             GTConsole.ExecuteCommand("asset-stopsound", ReceiverGroup.All, shieldAssetId,
                     ShieldSoundChild);
         }
+
+        if (gripPressed && !shieldGrabbed)
+        {
+            shieldGrabbed = true;
+
+            if (HamburburData.LocalAdminAccess)
+                CoroutineManager.Instance.StartCoroutine(ShieldHandleAnim(true));
+
+            return;
+        }
+
+        if (gripReleased && shieldGrabbed)
+        {
+            shieldGrabbed = false;
+
+            CoroutineManager.Instance.StartCoroutine(ShieldHandleAnim(false));
+
+            if (HamburburData.LocalAdminAccess)
+                CoroutineManager.Instance.StartCoroutine(ShieldThrow(shieldAssetId));
+
+            return;
+        }
+
+        // The fit owns the pose only while neither the grab nor the
+        // flight holds it - and it runs every frame, because the
+        // anchor's rest pose differs per session and a single fit
+        // could not be trusted to land in the same place twice.
+        if (!shieldGrabbed)
+            ShieldFitOnce(shieldAssetId);
     }
 
     // Anyone still downloading the bundle when the spawn burst went out
-    // drops the follow-ups, so re-anchor twelve seconds later and fit
-    // again - the scythe's resend, verbatim.
+    // drops the follow-ups, so re-anchor twelve seconds later; the
+    // per-frame fit picks the pose up from there on its own.
     private static IEnumerator ResendShield()
     {
         int id = shieldAssetId;
@@ -10318,10 +10408,19 @@ public abstract class ConsoleAssetPages
         Transform hand = localRig.leftHandTransform.parent;
         Transform head = localRig.headMesh.transform;
 
-        Vector3 pos = GTConsole.ConsoleAssets[assetId].AssetObject.transform.position;
+        Transform assetT = GTConsole.ConsoleAssets[assetId].AssetObject.transform;
 
-        Vector3 dir = head.forward;
-        dir.y = Mathf.Clamp(dir.y + 0.08f, -0.7f, 0.7f);
+        Vector3 pos = assetT.position;
+
+        // Any angle: it leaves along its own face, so wherever you were
+        // pointing the shield when the grip let go is where it goes -
+        // up, down, sideways, behind you. The look direction is only
+        // the fallback if the face somehow has none.
+        Vector3 dir = assetT.forward;
+
+        if (dir.sqrMagnitude < 0.0001f)
+            dir = head.forward;
+
         dir.Normalize();
 
         Vector3 vel = dir * 11f;
@@ -10446,16 +10545,34 @@ public abstract class ConsoleAssetPages
         return Quaternion.LookRotation(fwd, upRef) * Quaternion.Euler(0f, 0f, rollDeg);
     }
 
-    // Metal on metal: a fist of hot sparks wherever the shield lands,
-    // plus a short warm flash so the bounce reads in a dark arena. Both
-    // one-shot - sparks live under a second, the flash under two
-    // tenths - so a three-bounce throw leaves nothing behind.
-    private static void ShieldSparkBurst(Vector3 point, Vector3 normal)
+    // Everything the spark burst needs, built once at spawn: the first
+    // wall hit of a flight used to pay for Shader.Find, the particle
+    // texture and a whole ParticleSystem setup on the spot, and that
+    // hitch is what read as lag on the first bounce. The template is
+    // parked inactive and cloned per burst.
+    private static void WarmShieldFX()
     {
-        GameObject burst = new("RIFTIX_ShieldSparks");
-        burst.transform.position = point + normal * 0.02f;
+        if (shieldSparkTemplate != null)
+            return;
 
-        ParticleSystem ps = burst.AddComponent<ParticleSystem>();
+        GetSteamParticleTexture();
+
+        Shader shader =
+                Shader.Find("Universal Render Pipeline/Particles/Unlit")
+                ?? Shader.Find("Universal Render Pipeline/Particles/Lit")
+                ?? Shader.Find("Particles/Standard Unlit")
+                ?? Shader.Find("Legacy Shaders/Particles/Alpha Blended")
+                ?? Shader.Find("Sprites/Default");
+
+        if (shader != null)
+        {
+            shieldSparkMaterial = new Material(shader);
+            shieldSparkMaterial.mainTexture = GetSteamParticleTexture();
+        }
+
+        GameObject template = new("RIFTIX_ShieldSparks");
+
+        ParticleSystem ps = template.AddComponent<ParticleSystem>();
 
         ParticleSystem.MainModule main = ps.main;
         main.loop            = false;
@@ -10496,23 +10613,33 @@ public abstract class ConsoleAssetPages
                 });
         colorOverLife.color = new ParticleSystem.MinMaxGradient(gradient);
 
-        ParticleSystemRenderer burstRenderer = burst.GetComponent<ParticleSystemRenderer>();
+        ParticleSystemRenderer burstRenderer = template.GetComponent<ParticleSystemRenderer>();
 
-        Shader burstShader =
-                Shader.Find("Universal Render Pipeline/Particles/Unlit")
-                ?? Shader.Find("Universal Render Pipeline/Particles/Lit")
-                ?? Shader.Find("Particles/Standard Unlit")
-                ?? Shader.Find("Legacy Shaders/Particles/Alpha Blended")
-                ?? Shader.Find("Sprites/Default");
+        if (shieldSparkMaterial != null)
+            burstRenderer.material = shieldSparkMaterial;
 
-        if (burstShader != null)
+        template.SetActive(false);
+        shieldSparkTemplate = template;
+    }
+
+    // Metal on metal: a fist of hot sparks wherever the shield lands,
+    // plus a short warm flash so the bounce reads in a dark arena. The
+    // burst itself is a clone of the warmed template - no setup on the
+    // spot - and the flash is one point light gone in two tenths, so a
+    // three-bounce throw leaves nothing behind.
+    private static void ShieldSparkBurst(Vector3 point, Vector3 normal)
+    {
+        if (shieldSparkTemplate == null)
+            WarmShieldFX();
+
+        if (shieldSparkTemplate != null)
         {
-            Material burstMaterial = new(burstShader);
-            burstMaterial.mainTexture = GetSteamParticleTexture();
-            burstRenderer.material    = burstMaterial;
-        }
+            GameObject burst = Object.Instantiate(shieldSparkTemplate,
+                    point + normal * 0.02f, Quaternion.identity);
+            burst.SetActive(true);
 
-        Object.Destroy(burst, 1f);
+            Object.Destroy(burst, 1.2f);
+        }
 
         GameObject flash = new("RIFTIX_ShieldSparkFlash");
         flash.transform.position = point + normal * 0.06f;
@@ -10525,6 +10652,113 @@ public abstract class ConsoleAssetPages
         light.shadows   = LightShadows.None;
 
         Object.Destroy(flash, 0.18f);
+    }
+
+    // The revving disc pressed into hard geometry: cast from the disc
+    // centre out along the face and spend a burst on whatever answers.
+    // Throttled, so grinding along a wall sparks a few times a second
+    // instead of sixty, and only while the rings are actually turning.
+    private static void ShieldWallSparks(int assetId)
+    {
+        if (Time.time < shieldNextWallSpark || !Alive(assetId))
+            return;
+
+        Transform t = GTConsole.ConsoleAssets[assetId].AssetObject.transform;
+
+        // Disc centre from the prefab bounds: origin + up * 0.069,
+        // face normal = the wrapper's +Z. The face itself sits 0.073
+        // further on, so a quarter metre of reach means sparks from
+        // contact to light proximity.
+        Vector3 origin = t.position + t.up * 0.069f;
+
+        if (!Physics.Raycast(origin, t.forward, out RaycastHit hit, 0.25f,
+                             ConsoleUtils.NoInvisLayerMask()))
+            return;
+
+        shieldNextWallSpark = Time.time + 0.13f;
+        ShieldSparkBurst(hit.point, hit.normal);
+    }
+
+    private static Transform FindShieldHandle(int assetId) =>
+            Alive(assetId)
+                    ? GTConsole.ConsoleAssets[assetId].AssetObject.transform.Find(ShieldHandlePath)
+                    : null;
+
+    // The latch: grip press swings the bar open - held as long as you
+    // like - grip release folds it shut as the shield leaves the hand.
+    // Driven straight on the bone through asset-submove: the Animator
+    // never binds it, so the rings keep spinning underneath and the
+    // two never fight. Submove works in world space, so each step
+    // converts the local pose it is animating.
+    private static IEnumerator ShieldHandleAnim(bool open)
+    {
+        int assetId = shieldAssetId;
+        int epoch   = ++shieldHandleEpoch;
+
+        // The bone only exists once the asset itself has landed.
+        Transform bone  = null;
+        float    giveUp = Time.time + 8f;
+
+        while (Alive(assetId) && shieldAssetId == assetId && epoch == shieldHandleEpoch &&
+               Time.time < giveUp)
+        {
+            bone = FindShieldHandle(assetId);
+
+            if (bone != null)
+                break;
+
+            yield return null;
+        }
+
+        if (bone == null || !Alive(assetId) || shieldAssetId != assetId ||
+            epoch != shieldHandleEpoch)
+            yield break;
+
+        // Rest is what the model ships at: the first latch captures
+        // it, every close returns to it.
+        if (!shieldHandleRestKnown)
+        {
+            shieldHandleRestLocal = bone.localRotation;
+            shieldHandleRestKnown = true;
+        }
+
+        Quaternion fromLocal = bone.localRotation;
+        Quaternion toLocal = open
+                ? shieldHandleRestLocal * Quaternion.AngleAxis(ShieldHandleOpenDeg, Vector3.forward)
+                : shieldHandleRestLocal;
+
+        float dur       = 0.25f;
+        float t         = 0f;
+        float nextSync  = 0f;
+
+        while (t < 1f && Alive(assetId) && shieldAssetId == assetId && epoch == shieldHandleEpoch)
+        {
+            t += Time.deltaTime / dur;
+
+            float k = Mathf.Clamp01(t);
+            k = 1f - (1f - k) * (1f - k);   // ease out: a latch, not a teleport
+
+            Quaternion local = Quaternion.Slerp(fromLocal, toLocal, k);
+            bone.localRotation = local;
+
+            if (Time.time >= nextSync)
+            {
+                nextSync = Time.time + 0.08f;
+
+                GTConsole.ExecuteCommand("asset-submove", ReceiverGroup.Others, assetId,
+                        ShieldHandlePath, (Vector3?)null, bone.parent.rotation * local);
+            }
+
+            yield return null;
+        }
+
+        if (!Alive(assetId) || shieldAssetId != assetId || epoch != shieldHandleEpoch)
+            yield break;
+
+        bone.localRotation = toLocal;
+
+        GTConsole.ExecuteCommand("asset-submove", ReceiverGroup.Others, assetId,
+                ShieldHandlePath, (Vector3?)null, bone.parent.rotation * toLocal);
     }
 
     // ---------------------------------------------------------------------
