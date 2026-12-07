@@ -23,8 +23,9 @@ using UnityEngine;
 // (-1729, 254, -21), rotated -90 about X), points the shield face -
 // the green plate on the pack's -X, with the pip display and grip bar
 // behind it - down +Z, pivots the wrapper on the middle of the grip
-// bar (where the palm wraps it), strips colliders, rewrites the pack's
-// green face albedo to dark gunmetal (the game's shell), and
+// bar (where the palm wraps it), strips colliders, keeps the pack's
+// green face albedo (the game's colors - olive plate, red sigil - with
+// only a light level pull), and
 // re-creates every material as its own URP Lit asset with albedo + true
 // normal wired (the ring material comes out of the FBX with its
 // texture paths unresolved).
@@ -243,10 +244,10 @@ public static class BuildShieldBundle
     // Face texture
     // ---------------------------------------------------------------
 
-    // The pack's face albedo is bright green; the game's shell is dark
-    // gunmetal. Desaturate toward grey and pull the levels down, keep
-    // the normal map (surface detail survives), and swap the result
-    // into TexByName["shield_a"] so every material that reads that
+    // The pack's face albedo is already the game's colors: olive
+    // plate, red sigil, dark rim. Keep them - only a light touch so
+    // the plate settles into a dark arena - and swap the result into
+    // TexByName["shield_a"] so every material that reads that
     // name - face plate and ring skins - picks it up untouched.
     static void ProcessFace()
     {
@@ -277,18 +278,21 @@ public static class BuildShieldBundle
         {
             Color c = px[i];
 
-            // Desaturate: luminance blended back over the hue.
+            // The pack art IS the game's look: olive-green face plate,
+            // red sigil, dark metal rim (sampled 97,90,63 - the same
+            // sage as the game). The old 92% desaturate plus a 1.35
+            // gamma crush flattened that to grey-black (50,51,55), so
+            // the shield read as a hole instead of the Sentinel shield.
+            // Keep the hue now; only a whisper of desaturate and a
+            // small level pull so the plate sits in a dark arena.
             float lum = 0.299f * c.r + 0.587f * c.g + 0.114f * c.b;
-            c.r = Mathf.Lerp(c.r, lum, 0.92f);
-            c.g = Mathf.Lerp(c.g, lum, 0.92f);
-            c.b = Mathf.Lerp(c.b, lum, 0.92f);
+            c.r = Mathf.Lerp(c.r, lum, 0.15f);
+            c.g = Mathf.Lerp(c.g, lum, 0.15f);
+            c.b = Mathf.Lerp(c.b, lum, 0.15f);
 
-            // Dark gunmetal: levels down, a touch of cool steel in it -
-            // dark like the game's shell, still grey enough to read as
-            // metal rather than a hole.
-            c.r = Mathf.Pow(c.r, 1.35f) * 0.80f;
-            c.g = Mathf.Pow(c.g, 1.35f) * 0.83f;
-            c.b = Mathf.Pow(c.b, 1.35f) * 0.92f;
+            c.r = Mathf.Pow(c.r, 1.05f) * 0.95f;
+            c.g = Mathf.Pow(c.g, 1.05f) * 0.96f;
+            c.b = Mathf.Pow(c.b, 1.05f) * 0.98f;
 
             px[i] = c;
         }
@@ -318,7 +322,7 @@ public static class BuildShieldBundle
         }
 
         TexByName["shield_a"] = face;
-        Debug.Log("SHIELD face: shield_a -> dark gunmetal " + w + "x" + h);
+        Debug.Log("SHIELD face: shield_a -> game colors (olive + sigil) " + w + "x" + h);
     }
 
     // ---------------------------------------------------------------
@@ -892,8 +896,8 @@ public static class BuildShieldBundle
                 ? soundChild.GetComponent<AudioSource>() : null;
         bool soundOk = source != null && source.clip != null && source.loop;
 
-        // The shell: the face material must carry the rewritten
-        // gunmetal albedo, not the pack's green.
+        // The shell: the face material must carry the processed
+        // ShieldFace albedo (game colors), not the raw pack texture.
         bool faceOk = false;
         foreach (Renderer r in shield.GetComponentsInChildren<Renderer>(true))
         {
