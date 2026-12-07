@@ -10049,6 +10049,19 @@ public abstract class ConsoleAssetPages
     // short of the face, clipping nothing.
     private const float ShieldHandleOpenDeg = -30f;
 
+    // How far the shield rides up the hand. The wrapper's origin is
+    // the middle of the grip bar, so parking it at the palm dropped
+    // the plate's weight under the hand and every wave pushed the
+    // hand through the plate's top. Lifted by this much the hand
+    // meets the plate's low edge instead - the game's carry. One
+    // number: raise it if the shield should climb further.
+    private const float ShieldHandRaise = 0.2f;
+
+    // How long the lock-in blend runs when the grip closes: the
+    // carry pose swings into the controller pose - the latch snapping
+    // shut - rather than teleporting there.
+    private const float ShieldGrabBlendSec = 0.15f;
+
     // BindObject's anchor slots: 0 head, 1 left hand, 2 right hand, 3 body.
     private const int ShieldAnchor = 1;
 
@@ -10071,14 +10084,21 @@ public abstract class ConsoleAssetPages
     private static float shieldNextFlySync;
 
     // Grab state: while the grip is held the handle is open and the
-    // shield is rigid to the controller - the fit backs off, so it
-    // aims anywhere and waves with the arm. Letting go closes the
-    // handle and shoots it out along its own face. The handle epoch
-    // kills a latch anim that a quick re-grip has overtaken.
+    // shield is welded to the controller through ShieldGrabPose - the
+    // fit backs off, so it aims anywhere and waves with the arm.
+    // Letting go closes the handle and shoots it out along its own
+    // face. The handle epoch kills a latch anim that a quick re-grip
+    // has overtaken.
     private static bool   shieldGrabbed;
     private static bool   shieldHandleRestKnown;
     private static int    shieldHandleEpoch;
     private static Quaternion shieldHandleRestLocal;
+
+    // The lock-in blend: from the pose the carry parked at, into the
+    // live controller pose, over ShieldGrabBlendSec.
+    private static float      shieldGrabBlendStart;
+    private static Vector3    shieldGrabFromPos;
+    private static Quaternion shieldGrabFromRot;
 
     // A revving disc pressed into hard geometry throws sparks; the
     // throttle keeps a wall grind to a burst a few times a second.
@@ -10246,6 +10266,12 @@ public abstract class ConsoleAssetPages
         {
             shieldGrabbed = true;
 
+            // The lock-in blends from wherever the carry was parked.
+            Transform grabbedT = GTConsole.ConsoleAssets[shieldAssetId].AssetObject.transform;
+            shieldGrabBlendStart = Time.time;
+            shieldGrabFromPos    = grabbedT.position;
+            shieldGrabFromRot    = grabbedT.rotation;
+
             if (HamburburData.LocalAdminAccess)
                 CoroutineManager.Instance.StartCoroutine(ShieldHandleAnim(true));
 
@@ -10264,11 +10290,14 @@ public abstract class ConsoleAssetPages
             return;
         }
 
-        // The fit owns the pose only while neither the grab nor the
-        // flight holds it - and it runs every frame, because the
-        // anchor's rest pose differs per session and a single fit
-        // could not be trusted to land in the same place twice.
-        if (!shieldGrabbed)
+        // The pose is owned by whoever holds it: the grab while the
+        // grip is down, the carry otherwise - and both run every
+        // frame, because the anchor's rest pose differs per session
+        // and a single fit could not be trusted to land in the same
+        // place twice.
+        if (shieldGrabbed)
+            ShieldGrabPose(shieldAssetId);
+        else
             ShieldFitOnce(shieldAssetId);
     }
 
@@ -10294,11 +10323,83 @@ public abstract class ConsoleAssetPages
         shieldNextFitSync = 0f;
     }
 
+    // The lock-in: while the grip is held the shield is welded to
+    // the controller - the pose is written here every frame instead
+    // of being left to the anchor node's own rotation, whose axes
+    // did not line up with aim: the throw went straight up no matter
+    // where the face pointed. The rotation is the rig's canonical
+    // "where your hand actually points" (the same TrueLeftHand
+    // source the hand-held fun stuff aims with), so the green face
+    // rides its forward - point at the floor and the throw goes
+    // straight down, point up, straight up, side to side, any angle
+    // there is. The first ShieldGrabBlendSec eases from the carry
+    // pose into this one - the latch snapping shut - and the room
+    // hears the pose twenty times a second while you wave it.
+    private static void ShieldGrabPose(int assetId)
+    {
+        if (!Alive(assetId))
+            return;
+
+        Transform assetT = GTConsole.ConsoleAssets[assetId].AssetObject.transform;
+        Transform parent = assetT.parent;
+
+        if (parent == null)
+            return;
+
+        VRRig localRig = VRRig.LocalRig;
+
+        if (localRig == null || localRig.leftHandTransform == null ||
+            localRig.leftHandTransform.parent == null)
+            return;
+
+        Quaternion handRot;
+
+        try
+        {
+            handRot = GorillaTagger.Instance.leftHandTransform.rotation *
+                      GTPlayer.Instance.LeftHand.handRotOffset;
+        }
+        catch
+        {
+            return;
+        }
+
+        // Weld: the face on the hand's own forward, the plate lifted
+        // off the palm along its own up. The position source is the
+        // same node the carry parks on, so grabbing shifts only the
+        // aim, never where the shield sits.
+        Vector3    worldPos = localRig.leftHandTransform.parent.position +
+                              handRot * (Vector3.up * ShieldHandRaise);
+        Quaternion worldRot = handRot;
+
+        float k = Mathf.Clamp01((Time.time - shieldGrabBlendStart) / ShieldGrabBlendSec);
+        k = 1f - (1f - k) * (1f - k);   // ease out: a latch, not a teleport
+
+        Vector3    pos = Vector3.Lerp(shieldGrabFromPos, worldPos, k);
+        Quaternion rot = Quaternion.Slerp(shieldGrabFromRot, worldRot, k);
+
+        Vector3    localPos = parent.InverseTransformPoint(pos);
+        Quaternion localRot = Quaternion.Inverse(parent.rotation) * rot;
+
+        assetT.localPosition = localPos;
+        assetT.localRotation = localRot;
+
+        if (Time.time < shieldNextFitSync)
+            return;
+
+        shieldNextFitSync = Time.time + 0.06f;
+
+        GTConsole.ExecuteCommand("asset-setlocalposition", ReceiverGroup.Others, assetId, localPos);
+        GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.Others, assetId, localRot);
+    }
+
     // The wrapper's origin is the middle of the grip bar, so the palm IS
-    // the target point (the BFG's fit does the same on the other hand).
-    // The face (+Z in the wrapper) is turned 90 degrees off the look
-    // direction: it points out to the side, so the disc runs along the
-    // hanging arm instead of standing off the back of the hand.
+    // the target point (the BFG's fit does the same on the other hand) -
+    // lifted by ShieldHandRaise so the hand meets the plate's low edge
+    // instead of the wave pushing it through the plate's top. The face
+    // (+Z in the wrapper) is turned 90 degrees off the look direction:
+    // it points out to the side, so the disc runs along the hanging arm
+    // instead of standing off the back of the hand.
     //
     // This runs every frame, not once: the anchor is live VR tracking,
     // so a pose fitted at spawn landed the shield somewhere else each
@@ -10328,7 +10429,7 @@ public abstract class ConsoleAssetPages
         Transform head = localRig.headMesh.transform;
 
         Quaternion worldRotation = Quaternion.Euler(0f, head.eulerAngles.y - 90f, 0f);
-        Vector3    worldCentre   = hand.position;
+        Vector3    worldCentre   = hand.position + Vector3.up * ShieldHandRaise;
 
         Vector3    localPos = parent.InverseTransformPoint(worldCentre);
         Quaternion localRot = Quaternion.Inverse(parent.rotation) * worldRotation;
