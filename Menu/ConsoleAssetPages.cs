@@ -7619,6 +7619,7 @@ public abstract class ConsoleAssetPages
         shieldHandleRestKnown = false;
         shieldThrowEpoch++;
         shieldHandleEpoch++;
+        shieldGrabBlendStart  = 0f;
 
         // The domain's four assets live in the room too; the black paint
         // on this client's rig does not, so it goes back up here.
@@ -10044,23 +10045,32 @@ public abstract class ConsoleAssetPages
             "shield/Joints/origin/handle_attachment_part01_md/handle_part02_md";
 
     // Latch swing from the prefab dump: the bar hangs down from its
-    // root at the shield's mid-plane, and -30 about the wrapper's X
-    // kicks the free end forward (+Z) - away from the back plate,
-    // short of the face, clipping nothing.
-    private const float ShieldHandleOpenDeg = -30f;
+    // root at the shield's mid-plane, and the open rotates it about
+    // the handle bone's own forward. The old -30 swung the free end
+    // UP through the plate - the handle poking out the top of the
+    // shield he saw on grip - so the sign is flipped: +30 sends it
+    // the other way, down and back off the plate.
+    private const float ShieldHandleOpenDeg = 30f;
 
-    // How far the shield rides up the hand. The wrapper's origin is
-    // the middle of the grip bar, so parking it at the palm dropped
-    // the plate's weight under the hand and every wave pushed the
-    // hand through the plate's top. Lifted by this much the hand
-    // meets the plate's low edge instead - the game's carry. One
-    // number: raise it if the shield should climb further.
+    // How far the shield rides up the hand while gripped: the
+    // wrapper's origin is the middle of the grip bar, so parking it
+    // at the palm drops the plate's weight under the hand. Lifted by
+    // this much the hand meets the plate's low edge - the game's
+    // carry. One number: raise it if the shield should climb higher.
     private const float ShieldHandRaise = 0.2f;
 
-    // How long the lock-in blend runs when the grip closes: the
-    // carry pose swings into the controller pose - the latch snapping
-    // shut - rather than teleporting there.
-    private const float ShieldGrabBlendSec = 0.15f;
+    // How long a pose blend runs: grip pulls it out of the back into
+    // the hand, the catch drops it back onto the back - both ease in
+    // rather than teleporting. The latch snapping shut rides on the
+    // same clock.
+    private const float ShieldGrabBlendSec = 0.2f;
+
+    // Back mount: where the shield lives between throws - behind the
+    // shoulders (head height minus this much, this far back), face
+    // turned 180 so the plate lies against your back with the grip
+    // bar outward. Head yaw only, same trusted source as the old
+    // carry fit, so it turns with you.
+    private static readonly Vector3 ShieldBackOffset = new Vector3(0f, -0.34f, -0.32f);
 
     // BindObject's anchor slots: 0 head, 1 left hand, 2 right hand, 3 body.
     private const int ShieldAnchor = 1;
@@ -10152,7 +10162,7 @@ public abstract class ConsoleAssetPages
         GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.All, shieldAssetId,
                 Quaternion.identity);
 
-        NotifiLib.SendNotification("DOOM shield on. Left hand - trigger revs the saw, grip holds the handle, let go to throw.");
+        NotifiLib.SendNotification("DOOM shield on your back. Left grip pulls it into the lock - let go to throw. Trigger revs the saw while you hold it.");
 
         shieldTriggerWasHeld = false;
         shieldSpinRunning     = false;
@@ -10164,6 +10174,7 @@ public abstract class ConsoleAssetPages
         shieldHandleEpoch++;
         shieldNextFitSync     = 0f;
         shieldNextWallSpark   = 0f;
+        shieldGrabBlendStart  = 0f;
 
         // Warm the spark FX now so the first wall hit of a flight
         // costs nothing.
@@ -10186,20 +10197,24 @@ public abstract class ConsoleAssetPages
         shieldHandleRestKnown = false;
         shieldThrowEpoch++;
         shieldHandleEpoch++;
+        shieldGrabBlendStart  = 0f;
     }
 
     // Left trigger, held: rings spin + chainsaw loops. Letting go plays
     // Idle (the controller's empty default - no stopanimation command
     // exists) and stops the sound. Edge-triggered so a held trigger
-    // sends nothing twice, admin-gated like the BFG's fire.
+    // sends nothing twice, admin-gated like the BFG's fire. Only while
+    // the shield is IN YOUR HAND - a plate holstered on the back does
+    // not scream.
     //
-    // Left grip: pressed grabs the handle (it swings open - hold it as
-    // long as you like), released closes it and shoots the shield out
-    // along its own face, so any angle you were pointing it at is the
-    // angle it leaves at. While grabbed the fit stands down and the
-    // shield is rigid to the controller: aim it anywhere, wave it up
-    // and down and side to side. A revving disc also throws sparks off
-    // hard geometry it is pressed into.
+    // Left grip: pressed pulls the shield off your back into the lock
+    // (it eases over ShieldGrabBlendSec and the handle swings open),
+    // released closes the handle and shoots it out along the direction
+    // the controller pointed at that exact instant, so any angle you
+    // were aiming at is the angle it leaves at. While grabbed the fit
+    // stands down and the shield is rigid to the controller: aim it
+    // anywhere, wave it up and down and side to side. A revving disc
+    // also throws sparks off hard geometry it is pressed into.
     public static void ShieldTick()
     {
         bool held;
@@ -10242,8 +10257,9 @@ public abstract class ConsoleAssetPages
             ShieldWallSparks(shieldAssetId);
 
         // Trigger edges first: a squeeze of grip and trigger in the
-        // same frame must not eat the rev.
-        if (pressed && !shieldSpinRunning && HamburburData.LocalAdminAccess)
+        // same frame must not eat the rev. The rev only rides the
+        // hand - a holstered plate on your back does not scream.
+        if (pressed && !shieldSpinRunning && shieldGrabbed && HamburburData.LocalAdminAccess)
         {
             shieldSpinRunning = true;
 
@@ -10266,14 +10282,28 @@ public abstract class ConsoleAssetPages
         {
             shieldGrabbed = true;
 
-            // The lock-in blends from wherever the carry was parked.
+            // The blend eases out of the back mount into the lock.
             Transform grabbedT = GTConsole.ConsoleAssets[shieldAssetId].AssetObject.transform;
             shieldGrabBlendStart = Time.time;
             shieldGrabFromPos    = grabbedT.position;
             shieldGrabFromRot    = grabbedT.rotation;
 
             if (HamburburData.LocalAdminAccess)
+            {
                 CoroutineManager.Instance.StartCoroutine(ShieldHandleAnim(true));
+
+                // Trigger already down when the shield lands in the
+                // palm: the rev comes with it.
+                if (held && !shieldSpinRunning)
+                {
+                    shieldSpinRunning = true;
+
+                    GTConsole.ExecuteCommand("asset-playanimation", ReceiverGroup.All,
+                            shieldAssetId, ShieldAnimChild, "Spin");
+                    GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All,
+                            shieldAssetId, ShieldSoundChild, null);
+                }
+            }
 
             return;
         }
@@ -10285,7 +10315,7 @@ public abstract class ConsoleAssetPages
             CoroutineManager.Instance.StartCoroutine(ShieldHandleAnim(false));
 
             if (HamburburData.LocalAdminAccess)
-                CoroutineManager.Instance.StartCoroutine(ShieldThrow(shieldAssetId));
+                CoroutineManager.Instance.StartCoroutine(ShieldThrow(shieldAssetId, FreshThrowDir()));
 
             return;
         }
@@ -10324,17 +10354,16 @@ public abstract class ConsoleAssetPages
     }
 
     // The lock-in: while the grip is held the shield is welded to
-    // the controller - the pose is written here every frame instead
-    // of being left to the anchor node's own rotation, whose axes
-    // did not line up with aim: the throw went straight up no matter
-    // where the face pointed. The rotation is the rig's canonical
-    // "where your hand actually points" (the same TrueLeftHand
-    // source the hand-held fun stuff aims with), so the green face
-    // rides its forward - point at the floor and the throw goes
-    // straight down, point up, straight up, side to side, any angle
-    // there is. The first ShieldGrabBlendSec eases from the carry
-    // pose into this one - the latch snapping shut - and the room
-    // hears the pose twenty times a second while you wave it.
+    // the controller - the pose is written here every frame. The
+    // rotation is the RAW controller pose (GorillaTagger's left
+    // hand transform straight off XR tracking, no hand-model
+    // offset): that is the laser-pointer direction - point the
+    // controller at the floor, the green face points at the floor,
+    // release and it throws straight down; up, side to side, the
+    // other side, any angle there is. The first ShieldGrabBlendSec
+    // eases out of the back mount into this one - the shield coming
+    // off your back into the lock - and the room hears the pose
+    // twenty times a second while you wave it.
     private static void ShieldGrabPose(int assetId)
     {
         if (!Alive(assetId))
@@ -10356,12 +10385,19 @@ public abstract class ConsoleAssetPages
 
         try
         {
-            handRot = GorillaTagger.Instance.leftHandTransform.rotation *
-                      GTPlayer.Instance.LeftHand.handRotOffset;
+            Transform tracked = GorillaTagger.Instance != null
+                    ? GorillaTagger.Instance.leftHandTransform : null;
+
+            // The rig's own hand bone is the fallback: it tracks the
+            // same device, so a missing tagger degrades to a slightly
+            // different convention instead of freezing the pose.
+            handRot = tracked != null
+                    ? tracked.rotation
+                    : localRig.leftHandTransform.rotation;
         }
         catch
         {
-            return;
+            handRot = localRig.leftHandTransform.rotation;
         }
 
         // Weld: the face on the hand's own forward, the plate lifted
@@ -10393,13 +10429,11 @@ public abstract class ConsoleAssetPages
         GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.Others, assetId, localRot);
     }
 
-    // The wrapper's origin is the middle of the grip bar, so the palm IS
-    // the target point (the BFG's fit does the same on the other hand) -
-    // lifted by ShieldHandRaise so the hand meets the plate's low edge
-    // instead of the wave pushing it through the plate's top. The face
-    // (+Z in the wrapper) is turned 90 degrees off the look direction:
-    // it points out to the side, so the disc runs along the hanging arm
-    // instead of standing off the back of the hand.
+    // The home: the shield rides your BACK between throws - behind
+    // the shoulders, face turned 180 so the plate lies against you
+    // with the grip bar outward, head yaw only so it turns with you.
+    // It used to park on the palm and wave through your hand; on the
+    // back nothing clips and the hand is free for the chainsaw.
     //
     // This runs every frame, not once: the anchor is live VR tracking,
     // so a pose fitted at spawn landed the shield somewhere else each
@@ -10407,7 +10441,8 @@ public abstract class ConsoleAssetPages
     // Computing against the asset's REAL parent every call makes the
     // pose the same everywhere. The local write is free; the room gets
     // the pose four times a second (the joiner sync reads the live
-    // transform, so late arrivals follow too).
+    // transform, so late arrivals follow too). A catch landing mid-
+    // frame blends from the arrival pose into this one (the holster).
     private static void ShieldFitOnce(int assetId)
     {
         if (!Alive(assetId))
@@ -10421,15 +10456,24 @@ public abstract class ConsoleAssetPages
 
         VRRig localRig = VRRig.LocalRig;
 
-        if (localRig == null || localRig.headMesh == null ||
-            localRig.leftHandTransform == null || localRig.leftHandTransform.parent == null)
+        if (localRig == null || localRig.headMesh == null)
             return;
 
-        Transform hand = localRig.leftHandTransform.parent;
         Transform head = localRig.headMesh.transform;
 
-        Quaternion worldRotation = Quaternion.Euler(0f, head.eulerAngles.y - 90f, 0f);
-        Vector3    worldCentre   = hand.position + Vector3.up * ShieldHandRaise;
+        Quaternion headYaw = Quaternion.Euler(0f, head.eulerAngles.y, 0f);
+
+        Quaternion worldRotation = headYaw * Quaternion.Euler(0f, 180f, 0f);
+        Vector3    worldCentre   = head.position + headYaw * ShieldBackOffset;
+
+        float k = Mathf.Clamp01((Time.time - shieldGrabBlendStart) / ShieldGrabBlendSec);
+
+        if (k < 1f)
+        {
+            k = 1f - (1f - k) * (1f - k);
+            worldCentre  = Vector3.Lerp(shieldGrabFromPos, worldCentre, k);
+            worldRotation = Quaternion.Slerp(shieldGrabFromRot, worldRotation, k);
+        }
 
         Vector3    localPos = parent.InverseTransformPoint(worldCentre);
         Quaternion localRot = Quaternion.Inverse(parent.rotation) * worldRotation;
@@ -10480,14 +10524,16 @@ public abstract class ConsoleAssetPages
                 assetT.localRotation);
     }
 
-    // The DOOM throw, on the left grip: out of the palm wherever you
-    // are looking, bounding off the hard surfaces it meets - every
-    // bounce spends a spark burst on the wall - and once the speed is
-    // spent it boomerangs back into the live hand, where the fit takes
-    // the pose over again. The rings stay spun and the saw keeps
-    // screaming the whole way out; the catch gives the sound back to
-    // whoever holds the trigger. Admin-gated like the rest of it.
-    private static IEnumerator ShieldThrow(int assetId)
+    // The DOOM throw, on the left grip: out of the hand along the
+    // direction the controller pointed at the moment the grip let go
+    // (read fresh - a quick tap still goes where you aimed), then
+    // bounding off the hard surfaces it meets - every bounce spends
+    // a spark burst on the wall - and once the speed is spent it
+    // boomerangs into the live hand and settles onto the back mount.
+    // The rings stay spun and the saw keeps screaming the whole way
+    // out; the catch silsters it and parks the sound. Admin-gated
+    // like the rest of it.
+    private static IEnumerator ShieldThrow(int assetId, Vector3 dir)
     {
         if (!Alive(assetId) || shieldAssetId != assetId)
             yield break;
@@ -10513,11 +10559,11 @@ public abstract class ConsoleAssetPages
 
         Vector3 pos = assetT.position;
 
-        // Any angle: it leaves along its own face, so wherever you were
-        // pointing the shield when the grip let go is where it goes -
-        // up, down, sideways, behind you. The look direction is only
-        // the fallback if the face somehow has none.
-        Vector3 dir = assetT.forward;
+        // Any angle: the live controller forward handed in at the
+        // release - straight down, straight up, sideways, behind you
+        // - with the shield's own face as the fallback.
+        if (dir.sqrMagnitude < 0.0001f)
+            dir = assetT.forward;
 
         if (dir.sqrMagnitude < 0.0001f)
             dir = head.forward;
@@ -10604,26 +10650,21 @@ public abstract class ConsoleAssetPages
             yield return null;
         }
 
-        // Caught: the fit owns the pose again from the next frame, and
-        // the sound goes back to the trigger.
-        shieldFlying      = false;
+        // Caught: the fit owns the pose again from the next frame,
+        // easing the plate from the arrival pose onto the back mount
+        // (the holster), and the sound goes back to the trigger.
+        shieldFlying = false;
         shieldNextFitSync = 0f;
 
         if (!Alive(assetId) || shieldAssetId != assetId || epoch != shieldThrowEpoch)
             yield break;
 
-        bool stillHeld;
+        shieldGrabBlendStart = Time.time;
+        shieldGrabFromPos    = assetT.position;
+        shieldGrabFromRot    = assetT.rotation;
 
-        try
-        {
-            stillHeld = ControllerInputPoller.TriggerFloat(XRNode.LeftHand) > 0.5f;
-        }
-        catch
-        {
-            stillHeld = false;
-        }
-
-        if (!stillHeld && shieldSpinRunning)
+        // Holstered on the back: no hand on it, so nothing screams.
+        if (shieldSpinRunning)
         {
             shieldSpinRunning = false;
 
@@ -10632,6 +10673,34 @@ public abstract class ConsoleAssetPages
             GTConsole.ExecuteCommand("asset-stopsound", ReceiverGroup.All, assetId,
                     ShieldSoundChild);
         }
+    }
+
+    // Where the controller is pointing the instant the grip lets go,
+    // read fresh off the tracker (not the shield's pose): a quick tap
+    // throws where you aimed, not where the plate was facing a frame
+    // ago. Falls back to the rig's hand bone, then the head, then
+    // nothing - ShieldThrow turns a zero vector into the face normal.
+    private static Vector3 FreshThrowDir()
+    {
+        try
+        {
+            Transform tracked = GorillaTagger.Instance != null
+                    ? GorillaTagger.Instance.leftHandTransform : null;
+
+            if (tracked != null)
+                return tracked.forward;
+        }
+        catch { }
+
+        VRRig localRig = VRRig.LocalRig;
+
+        if (localRig != null && localRig.leftHandTransform != null)
+            return localRig.leftHandTransform.forward;
+
+        if (localRig != null && localRig.headMesh != null)
+            return localRig.headMesh.transform.forward;
+
+        return Vector3.zero;
     }
 
     // Face along the flight (the wrapper's +Z is the face), rolled on
