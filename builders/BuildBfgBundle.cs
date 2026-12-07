@@ -44,18 +44,23 @@ public static class BuildBfgBundle
 
     // Where the palm grips, as fractions of the normalised gun: back
     // from the muzzle along the body, and up from the bottom of the
-    // bounds. This model's pistol grip sits at mid-length (the chunky
-    // energy housing runs behind it), so 0.51/0.25 lands the palm on
-    // the middle of the handle - measured off the side previews.
-    const float GripFromMuzzle = 0.51f;
-    const float GripFromBottom = 0.25f;
+    // bounds. This model's pistol grip sits well aft - the vent box
+    // and energy housing run ahead of it - so 0.762/0.38 lands the
+    // palm on the middle of the handle. Measured off the vertex
+    // silhouette dump (Temp/opencode/bfg_dump.txt) and the zoomed
+    // side preview: the handle spans u -0.18..-0.09 (center -0.13 of
+    // the 1.13-long bounds) and bottoms out at v -0.23 of -0.34.
+    // The old 0.51/0.25 guess sat 0.29 m ahead of the handle,
+    // inside the body slab - the gun skewered the hand in game.
+    const float GripFromMuzzle = 0.762f;
+    const float GripFromBottom = 0.38f;
 
     // +1 if the muzzle points toward the far end of the longest axis,
     // -1 if it points back. Flip after checking the front preview:
     // with +1 the side preview showed the yellow muzzle marker sitting
     // behind the grip - the barrel ran -Z, so the fit pointed the stock
-    // at the world. -1 turns the gun around: muzzle down +Z, grip a
-    // hair behind mid-length, stock to the rear.
+    // at the world. -1 turns the gun around: muzzle down +Z, grip
+    // three-quarters back, stock to the rear.
     const int MuzzleSign = -1;
 
     // Extra roll about the barrel after the axis alignment, degrees -
@@ -63,6 +68,12 @@ public static class BuildBfgBundle
     const float RollDeg = 0f;
 
     const float MuzzleFromGrip = GripFromMuzzle * ModelLength;
+
+    // The aperture centre sits this far above the grip line - the
+    // height Console's BfgMuzzleUp points the ball and flash at, kept
+    // in the builder so the yellow marker lands on the green slit
+    // instead of the axis at handle height.
+    const float MuzzleUpFromGrip = 0.124f;
 
     public static void BuildBatch()
     {
@@ -485,13 +496,13 @@ public static class BuildBfgBundle
         {
             GameObject inst = Object.Instantiate(prefab);
 
-            // Grip on the origin (red), muzzle a bit under a metre up
-            // the body (yellow): together they show the hand position
-            // and which way the muzzle points. The grip marker is fat
-            // on purpose - it sits inside the handle geometry and has
-            // to peek out of the side views.
-            Marker(inst.transform, Vector3.zero,                        new Color(0.9f, 0.15f, 0.15f), 0.05f);
-            Marker(inst.transform, new Vector3(0f, 0f, MuzzleFromGrip), new Color(1f, 0.9f, 0.2f),      0.04f);
+            // Grip on the origin (red), aperture at the muzzle face
+            // (yellow): together they show the hand position and
+            // which way the muzzle points. The grip marker is fat on
+            // purpose - it sits inside the handle geometry and has to
+            // peek out of the side views.
+            Marker(inst.transform, Vector3.zero,                                           new Color(0.9f, 0.15f, 0.15f), 0.05f);
+            Marker(inst.transform, new Vector3(0f, MuzzleUpFromGrip, MuzzleFromGrip),      new Color(1f, 0.9f, 0.2f),      0.04f);
 
             Bounds b = Measure(inst);
             Vector3 mid = b.center;

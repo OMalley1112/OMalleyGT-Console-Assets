@@ -9308,11 +9308,11 @@ public abstract class ConsoleAssetPages
     // BindObject's anchor slots: 0 head, 1 left hand, 2 right hand, 3 body.
     private const int BfgAnchor = 2;
 
-    // The builder's pose: the palm sits mid-grip (this model's handle
-    // runs down the middle, the energy housing behind it) and the
-    // muzzle slit runs 0.46 m up the body, a little above the palm
-    // line where the bore actually is.
-    private const float BfgMuzzleForward = 0.46f;
+    // The builder's pose: the palm sits mid-grip - this model's
+    // handle hangs well aft of the body's mid-point - the muzzle
+    // aperture runs 0.69 m along the body from the palm and 0.12 m
+    // up it, on the centre of the green slit.
+    private const float BfgMuzzleForward = 0.69f;
     private const float BfgMuzzleUp      = 0.12f;
 
     // Fire cadence (past the baked blast's 0.65 s, so a resend of a
