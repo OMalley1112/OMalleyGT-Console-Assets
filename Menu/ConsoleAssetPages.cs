@@ -7606,9 +7606,11 @@ public abstract class ConsoleAssetPages
         DropBfgFX();
 
         // The shield likewise: its id goes with the room that held the
-        // asset. Nothing else to drop - the saw spin is baked into the
-        // bundle and stops with the instance.
-        shieldAssetId = -1;
+        // asset, and the trigger edges that were driving the spin go
+        // with it - a stale "running" would swallow the next press.
+        shieldAssetId         = -1;
+        shieldTriggerWasHeld  = false;
+        shieldSpinRunning     = false;
 
         // The domain's four assets live in the room too; the black paint
         // on this client's rig does not, so it goes back up here.
@@ -9998,20 +10000,30 @@ public abstract class ConsoleAssetPages
     // the 6000.2.9f1 bundle project and committed under bundles/riftix_
     // shield. Same Console asset run as the scythe (spawn, colliders out,
     // left-hand anchor, world-space palm fit, 12 s re-fit for late
-    // downloaders) - but nothing to tick: the two saw rings are a baked
-    // looping clip on the wrapper, so every client spins them locally the
-    // moment the bundle lands. The wrapper's origin is already the middle
-    // of the grip bar and its +Z is the green face, so the fit only puts
-    // the palm on the grip and turns the face where you look.
+    // downloaders) plus one tick: the saw rings sit in an Animator's Idle
+    // state until the left trigger is held, which plays Spin and the
+    // chainsaw loop on the Sound child; letting go plays Idle (the empty
+    // default state - there is no stopanimation command) and stops the
+    // sound. The wrapper's origin is already the middle of the grip bar
+    // and its +Z is the face, so the fit puts the palm on the grip and
+    // turns the face out to the side of the arm.
     // ---------------------------------------------------------------------
 
     private const string ShieldBundle = "riftix_shield";
     private const string ShieldAsset  = "ShieldRiftix";
 
+    // Object names Console finds under the wrapper: the child carrying
+    // the Animator (asset-playanimation) and the looping AudioSource
+    // (asset-playsound / asset-stopsound).
+    private const string ShieldAnimChild   = "shield";
+    private const string ShieldSoundChild  = "Sound";
+
     // BindObject's anchor slots: 0 head, 1 left hand, 2 right hand, 3 body.
     private const int ShieldAnchor = 1;
 
-    private static int shieldAssetId = -1;
+    private static int  shieldAssetId = -1;
+    private static bool shieldTriggerWasHeld;
+    private static bool shieldSpinRunning;
 
     public static string ShieldDisplay()
     {
@@ -10042,9 +10054,9 @@ public abstract class ConsoleAssetPages
 
         // Spawn first; every command after it waits for the asset to exist
         // (Console gives each one up to ten seconds). Left hand, colliders
-        // out - a held collider lets you climb your own gear. No playsound:
-        // the spin is baked into the bundle and runs on every client by
-        // itself.
+        // out - a held collider lets you climb your own gear. No sound on
+        // spawn: the rings idle in the Animator until ShieldTick sees the
+        // left trigger go down.
         GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, ShieldBundle, ShieldAsset,
                 shieldAssetId);
         GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, shieldAssetId);
@@ -10055,7 +10067,10 @@ public abstract class ConsoleAssetPages
         GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.All, shieldAssetId,
                 Quaternion.identity);
 
-        NotifiLib.SendNotification("DOOM shield on. Left hand - saws spinning.");
+        NotifiLib.SendNotification("DOOM shield on. Left hand - hold trigger to rev.");
+
+        shieldTriggerWasHeld = false;
+        shieldSpinRunning     = false;
 
         CoroutineManager.Instance.StartCoroutine(ResendShield());
         CoroutineManager.Instance.StartCoroutine(FitShield());
@@ -10067,6 +10082,55 @@ public abstract class ConsoleAssetPages
             GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, shieldAssetId);
 
         shieldAssetId = -1;
+        shieldTriggerWasHeld = false;
+        shieldSpinRunning     = false;
+    }
+
+    // Left trigger, held: rings spin + chainsaw loops. Letting go plays
+    // Idle (the controller's empty default - no stopanimation command
+    // exists) and stops the sound. Edge-triggered so a held trigger
+    // sends nothing twice, admin-gated like the BFG's fire.
+    public static void ShieldTick()
+    {
+        bool held;
+
+        try
+        {
+            held = ControllerInputPoller.TriggerFloat(XRNode.LeftHand) > 0.5f;
+        }
+        catch
+        {
+            return;
+        }
+
+        bool pressed = held && !shieldTriggerWasHeld;
+        bool released = !held && shieldTriggerWasHeld;
+        shieldTriggerWasHeld = held;
+
+        if (!Alive(shieldAssetId))
+        {
+            shieldSpinRunning = false;
+            return;
+        }
+
+        if (pressed && !shieldSpinRunning && HamburburData.LocalAdminAccess)
+        {
+            shieldSpinRunning = true;
+
+            GTConsole.ExecuteCommand("asset-playanimation", ReceiverGroup.All, shieldAssetId,
+                    ShieldAnimChild, "Spin");
+            GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, shieldAssetId,
+                    ShieldSoundChild, null);
+        }
+        else if (released && shieldSpinRunning)
+        {
+            shieldSpinRunning = false;
+
+            GTConsole.ExecuteCommand("asset-playanimation", ReceiverGroup.All, shieldAssetId,
+                    ShieldAnimChild, "Idle");
+            GTConsole.ExecuteCommand("asset-stopsound", ReceiverGroup.All, shieldAssetId,
+                    ShieldSoundChild);
+        }
     }
 
     // Anyone still downloading the bundle when the spawn burst went out
@@ -10088,10 +10152,11 @@ public abstract class ConsoleAssetPages
     }
 
     // The wrapper's origin is the middle of the grip bar, so the palm IS
-    // the target point (the BFG's fit does the same on the other hand);
-    // the face (+Z in the wrapper, the builder's own alignment) turns to
-    // where you look with no extra yaw. One shot: the anchor keeps the
-    // pose afterwards as the hand moves.
+    // the target point (the BFG's fit does the same on the other hand).
+    // The face (+Z in the wrapper) is turned 90 degrees off the look
+    // direction: it points out to the side, so the disc runs along the
+    // hanging arm instead of standing off the back of the hand. One
+    // shot: the anchor keeps the pose afterwards as the hand moves.
     private static IEnumerator FitShield()
     {
         int assetId = shieldAssetId;
@@ -10117,7 +10182,7 @@ public abstract class ConsoleAssetPages
         Transform hand = localRig.leftHandTransform.parent;
         Transform head = localRig.headMesh.transform;
 
-        Quaternion worldRotation = Quaternion.Euler(0f, head.eulerAngles.y, 0f);
+        Quaternion worldRotation = Quaternion.Euler(0f, head.eulerAngles.y - 90f, 0f);
         Vector3    worldCentre   = hand.position;
 
         FitOneCat(assetId, hand, worldCentre, worldRotation);

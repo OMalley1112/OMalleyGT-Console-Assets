@@ -36,7 +36,7 @@ this repo is the self-contained copy of the assets and their code.
 | `riftix_scythe` | Scythe of the Dark Doom on your left hand; swing it at a player's head to kick them (admin moderation) |
 | `riftix_ssg` | DOOM Super Shotgun on your right hand: recoil, muzzle flash, baked bang, twin tracers that fly and hit - and three shots kill a demon (it gets shoved back too) |
 | `riftix_bfg` | BFG-9000 on your right hand: slow green energy ball with a comet trail, Doom-style detonation (shock sphere, sparks, light spike) and zap beams that fry every demon near the blast - a direct hit kills outright |
-| `riftix_shield` | DOOM - The Dark Ages saw shield on your left hand: green face forward, grip bar in your palm, and both blade rings spinning on their own (a baked loop every client plays) |
+| `riftix_shield` | DOOM - The Dark Ages saw shield on your left hand: dark gunmetal shell turned to the side of the arm, grip bar in your palm; hold the left trigger to spin both blade rings and loop a synthesized chainsaw, release to stop |
 | `steamicon` | The Steam icon on your hand with sparks and a trail |
 | `thor_hammer` | Thor hammer on your left hand; raise it up to call lightning |
 | `three_bros` | Cartoon cat, Slender Man and Siren Head standing together |
