@@ -1286,6 +1286,15 @@ public abstract class Buttons
 
             new()
             {
+                    buttonText    = "DOOM Hell",
+                    enableMethod  = ConsoleAssetPages.SpawnDoomHell,
+                    disableMethod = ConsoleAssetPages.RemoveDoomHell,
+                    displayText   = ConsoleAssetPages.DoomHellDisplay,
+                    toolTip       = "A DOOM - The Dark Ages hell pit ahead of you: basalt island ringed with lava, burning braziers, skull totems and a breathing portal gate. Steps you inside facing the gate and puts two wendigo demons in the ring - three hits each, so the DOOM SSG and BFG kill them.",
+            },
+
+            new()
+            {
                     buttonText = "Return to Main",
                     method     = () => SetCategory("Main"),
                     mode       = ButtonMode.Action,
