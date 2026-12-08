@@ -2135,7 +2135,15 @@ public class Console : MonoBehaviour
                 case "nighton":
                     BetterDayNightManager.instance.SetTimeOfDay(Menu.ConsoleAssetPages.NightTimeIndex(), true);
                     BetterDayNightManager.instance.SetFixedWeather(BetterDayNightManager.WeatherType.Raining, true);
-                    Menu.ConsoleAssetPages.NoteAtmosphere(sender.ActorNumber);
+
+                    // The relay (ForwardAtmosphere) carries the real
+                    // owner as an extra argument - recording the sender
+                    // there would blame the master admin for somebody
+                    // else's night and split the day/night state when
+                    // either of them leaves.
+                    Menu.ConsoleAssetPages.NoteAtmosphere(args.Length > 1
+                            ? (int)args[1]
+                            : sender.ActorNumber);
 
                     break;
 

@@ -122,6 +122,11 @@ public abstract class ConsoleAssetPages
     private static int cowboyHatAssetId = -1;
     private static int cowboyGunAssetId  = -1;
 
+    // Bumped by every piece-spawn run, by RemoveCowboy and by the room
+    // reset: a run that wakes up to a newer generation stands down
+    // instead of spawning ids nobody owns (see SpawnCowboyPieces).
+    private static int cowboySpawnEpoch;
+
     // The Schofield's local show: the flourish (angle kept across the
     // post-shot pause so it resumes cleanly from level), the trigger edge,
     // the bullet in flight, the muzzle flash burning down, and the kills
@@ -234,8 +239,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemovePicture()
     {
-        if (Alive(pictureAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, pictureAssetId);
+        DestroyAsset(pictureAssetId);
 
         pictureAssetId = -1;
     }
@@ -364,8 +368,7 @@ public abstract class ConsoleAssetPages
         holySpawnEpoch++;
         holyRiseEpoch++;
 
-        if (Alive(holyAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, holyAssetId);
+        DestroyAsset(holyAssetId);
 
         holyAssetId = -1;
 
@@ -436,6 +439,12 @@ public abstract class ConsoleAssetPages
                                ? localRig.head.rigTarget.transform
                                : null;
 
+            // Staleness BEFORE the failure branch: a superseded spawn
+            // must not flip the freshly re-enabled button back off just
+            // because its own head lookup failed.
+            if (epoch != holySpawnEpoch)
+                yield break;
+
             if (head == null)
             {
                 SetSwitchOff("Holy Picture");
@@ -445,10 +454,6 @@ public abstract class ConsoleAssetPages
 
                 yield break;
             }
-
-            // Toggled off (or re-pressed) while the teleport was in flight.
-            if (epoch != holySpawnEpoch)
-                yield break;
         }
 
         // The picture goes into the ground just beyond the table from
@@ -812,7 +817,7 @@ public abstract class ConsoleAssetPages
         {
             Material sparkMaterial = new(sparkShader);
             sparkMaterial.mainTexture = GetSteamParticleTexture();
-            sparkRenderer.material    = sparkMaterial;
+            SetFxMaterial(sparkRenderer, sparkMaterial);
         }
 
         sparkRenderer.renderMode = ParticleSystemRenderMode.Billboard;
@@ -860,8 +865,14 @@ public abstract class ConsoleAssetPages
     // about.
     public static void ForwardAtmosphere(int actorNumber)
     {
+        // Carry the OWNER in the command: nighton alone records the
+        // sender on the receiving client, and the relay here is the
+        // master admin - not necessarily the player who set the night.
+        // With the relay recorded as owner, the real owner leaving did
+        // nothing on the joiner (dark forever) and the relay leaving
+        // cleared everybody else's night.
         if (dinoAtmosphereOwner >= 0)
-            GTConsole.ExecuteCommand("nighton", actorNumber);
+            GTConsole.ExecuteCommand("nighton", actorNumber, dinoAtmosphereOwner);
     }
 
     // The player who set the night has left the room. There is nobody
@@ -1146,8 +1157,7 @@ public abstract class ConsoleAssetPages
         if (epoch != countdownEpoch)
         {
             // Turned off while the commands were still going out.
-            if (Alive(id))
-                GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, id);
+            DestroyAsset(id);
 
             if (countdownAssetId == id)
                 countdownAssetId = -1;
@@ -1230,6 +1240,13 @@ public abstract class ConsoleAssetPages
             while (epoch == countdownEpoch && countdownAssetId == id && Alive(id))
             {
                 yield return null;
+
+                // Re-test like the rise loop does: a press landing
+                // during this frame's wait would otherwise drive a
+                // destroyed boardTransform and kill the coroutine with
+                // a MissingReferenceException.
+                if (epoch != countdownEpoch || countdownAssetId != id || !Alive(id))
+                    yield break;
 
                 if (System.DateTime.Now.Date != day)
                 {
@@ -1551,7 +1568,7 @@ public abstract class ConsoleAssetPages
         {
             Material sparkMaterial = new(sparkShader);
             sparkMaterial.mainTexture = GetSteamParticleTexture();
-            sparkRenderer.material    = sparkMaterial;
+            SetFxMaterial(sparkRenderer, sparkMaterial);
         }
 
         sparkRenderer.renderMode = ParticleSystemRenderMode.Billboard;
@@ -1617,8 +1634,7 @@ public abstract class ConsoleAssetPages
         if (epoch != countdownEpoch)
         {
             // Turned off while the commands were still going out.
-            if (Alive(id))
-                GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, id);
+            DestroyAsset(id);
 
             if (countdownSongId == id)
                 countdownSongId = -1;
@@ -1829,7 +1845,7 @@ public abstract class ConsoleAssetPages
             Object.Destroy(beam.GetComponent<Collider>());
 
             beam.name = "RIFTIX_FinaleBeam";
-            beam.GetComponent<Renderer>().material = beamMaterial;
+            SetFxMaterial(beam.GetComponent<Renderer>(), beamMaterial);
             beam.transform.SetParent(finaleRoot.transform);
             beam.transform.rotation = Quaternion.FromToRotation(Vector3.up, beamDirection);
         }
@@ -1874,7 +1890,7 @@ public abstract class ConsoleAssetPages
         Material shockMaterial = FinaleTransparentMaterial(new Color(0.55f, 1f, 0.95f, 0.9f));
 
         if (shockMaterial != null)
-            shock.GetComponent<Renderer>().material = shockMaterial;
+            SetFxMaterial(shock.GetComponent<Renderer>(), shockMaterial);
         else
             Object.Destroy(shock);
 
@@ -2150,7 +2166,11 @@ public abstract class ConsoleAssetPages
         }
 
         SetFinaleTitleAlpha(0f);
-        finaleTitle.text = "";
+
+        // Guarded like every other access in this method: StopFinale
+        // may have destroyed the overlay during the fade's last frame.
+        if (finaleTitle != null)
+            finaleTitle.text = "";
     }
 
     private static void SetFinaleTitleAlpha(float alpha)
@@ -2291,7 +2311,7 @@ public abstract class ConsoleAssetPages
             return null;
         }
 
-        quad.GetComponent<Renderer>().material = material;
+        SetFxMaterial(quad.GetComponent<Renderer>(), material);
 
         return quad;
     }
@@ -2485,8 +2505,12 @@ public abstract class ConsoleAssetPages
         {
             finaleGravityToken = new GameObject("RIFTIX_FinaleGravity");
             player.SetGravityOverride(finaleGravityToken, FinaleGravityStep);
-            finaleGravityEngaged = true;
         }
+
+        // Engaged the moment EITHER path took hold: StopFinale's restore
+        // is gated on this flag, so a muted controller with no player
+        // around would otherwise stay muted (gravity zero) forever.
+        finaleGravityEngaged = true;
 
         rb.linearVelocity = Vector3.zero;
     }
@@ -2581,7 +2605,7 @@ public abstract class ConsoleAssetPages
         Material material = FinaleOpaqueMaterial(color);
 
         if (material != null)
-            orb.GetComponent<Renderer>().material = material;
+            SetFxMaterial(orb.GetComponent<Renderer>(), material);
 
         if (lit)
         {
@@ -2674,7 +2698,7 @@ public abstract class ConsoleAssetPages
         {
             Material fieldMaterial = new(fieldShader);
             fieldMaterial.mainTexture = GetSteamParticleTexture();
-            fieldRenderer.material    = fieldMaterial;
+            SetFxMaterial(fieldRenderer, fieldMaterial);
         }
 
         fieldRenderer.renderMode = ParticleSystemRenderMode.Billboard;
@@ -2849,8 +2873,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveHammer()
     {
-        if (Alive(hammerAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, hammerAssetId);
+        DestroyAsset(hammerAssetId);
 
         hammerAssetId = -1;
     }
@@ -2883,6 +2906,18 @@ public abstract class ConsoleAssetPages
     // re-arms the trigger, and the loop dies with the hammer or the room.
     private static IEnumerator WatchForRaise(int assetId)
     {
+        // The bundle lands asynchronously: Alive is false the instant
+        // this coroutine starts (Unity runs it to its first yield on
+        // the spot), so the old while evaluated once, failed, and the
+        // watcher died before the hammer ever existed - the raise
+        // never fired for the whole session. Wait for the asset
+        // first, exactly like the cowboy fit does, then watch for as
+        // long as it lives.
+        float giveUp = Time.time + 12f;
+
+        while (!Alive(assetId) && Time.time < giveUp)
+            yield return null;
+
         bool armed = false;
 
         while (Alive(assetId))
@@ -2908,7 +2943,10 @@ public abstract class ConsoleAssetPages
             {
                 armed = false;
 
-                GTConsole.ExecuteCommand("strike", ReceiverGroup.All, hammer.position);
+                // Re-gated like every other networked strike: the
+                // switch was checked once at spawn, this fires later.
+                if (HamburburData.LocalAdminAccess)
+                    GTConsole.ExecuteCommand("strike", ReceiverGroup.All, hammer.position);
             }
 
             yield return null;
@@ -2947,6 +2985,9 @@ public abstract class ConsoleAssetPages
             return;
         }
 
+        if (cowboyHatAssetId >= 0)
+            return;
+
         cowboyHatAssetId = GTConsole.GetFreeAssetID();
         cowboyGunAssetId = GTConsole.GetFreeAssetID();
 
@@ -2975,19 +3016,36 @@ public abstract class ConsoleAssetPages
     // turn instead of hanging behind it.
     private static IEnumerator SpawnCowboyPieces()
     {
-        SendCowboyAnchor(cowboyHatAssetId, CowboyHatAnchor, CowboyHatAsset, Vector3.zero);
+        // Capture the generation and BOTH ids: RemoveCowboy (or a room
+        // reset) during the ten-second wait used to leave this stale run
+        // with the fields reset under it - it then sent asset-spawn for
+        // id -1 (an asset nothing can ever destroy, riding your hand
+        // until the room dies) or double-spawned the NEW run's gun and
+        // lost the bundle load race the comment below warns about.
+        int epoch = ++cowboySpawnEpoch;
+        int hatId = cowboyHatAssetId;
+        int gunId = cowboyGunAssetId;
+
+        SendCowboyAnchor(hatId, CowboyHatAnchor, CowboyHatAsset, Vector3.zero);
 
         float giveUp = Time.time + 10f;
 
-        while (!Alive(cowboyHatAssetId) && Time.time < giveUp)
+        while (!Alive(hatId) && Time.time < giveUp)
             yield return null;
+
+        // A newer spawn, a remove or a room change owns these ids now.
+        if (epoch != cowboySpawnEpoch)
+            yield break;
 
         // The one line that answers "why can't I see it": if the hat
         // never came up, the log will say so (Console logs the download
         // and load failures on its side of this).
-        UnityEngine.Debug.Log($"[RIFTIX] Cowboy: hat {(Alive(cowboyHatAssetId) ? "spawned" : "MISSING after 10s")} - starting gun");
+        UnityEngine.Debug.Log($"[RIFTIX] Cowboy: hat {(Alive(hatId) ? "spawned" : "MISSING after 10s")} - starting gun");
 
-        SendCowboyAnchor(cowboyGunAssetId, CowboyGunAnchor, CowboyGunAsset, Vector3.zero);
+        if (gunId < 0)
+            yield break;
+
+        SendCowboyAnchor(gunId, CowboyGunAnchor, CowboyGunAsset, Vector3.zero);
     }
 
     // The full spawn/anchor/pose run for one piece: spawn, colliders out
@@ -3088,10 +3146,20 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveCowboy()
     {
-        if (Alive(cowboyHatAssetId))
+        // Cancels a piece-spawn still waiting on its download, so the
+        // stale run cannot spawn an id -1 gun after this cleanup.
+        cowboySpawnEpoch++;
+
+        // Destroy whenever a spawn was REQUESTED, not only when it is
+        // already alive: a still-downloading asset is not in the table
+        // yet, and skipping it there orphaned the piece - it landed
+        // later with nobody holding its id. Console's destroy handler
+        // waits up to ten seconds for the id to appear, so this lands
+        // as soon as the download finishes.
+        if (cowboyHatAssetId >= 0)
             GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, cowboyHatAssetId);
 
-        if (Alive(cowboyGunAssetId))
+        if (cowboyGunAssetId >= 0)
             GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, cowboyGunAssetId);
 
         cowboyHatAssetId = -1;
@@ -3250,7 +3318,7 @@ public abstract class ConsoleAssetPages
         Material material = FinaleOpaqueMaterial(new Color(0.85f, 0.66f, 0.28f));
 
         if (material != null)
-            bullet.GetComponent<Renderer>().material = material;
+            SetFxMaterial(bullet.GetComponent<Renderer>(), material);
 
         cowboyBullet         = bullet;
         cowboyBulletVelocity = direction * CowboyBulletSpeed;
@@ -3467,8 +3535,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveTravis()
     {
-        if (Alive(travisAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, travisAssetId);
+        DestroyAsset(travisAssetId);
 
         travisAssetId = -1;
     }
@@ -3594,8 +3661,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveMemorial()
     {
-        if (Alive(memorialAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, memorialAssetId);
+        DestroyAsset(memorialAssetId);
 
         memorialAssetId = -1;
     }
@@ -3820,8 +3886,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveThreeBros()
     {
-        if (Alive(threeBrosAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, threeBrosAssetId);
+        DestroyAsset(threeBrosAssetId);
 
         threeBrosAssetId = -1;
     }
@@ -3945,8 +4010,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveMahoraga()
     {
-        if (Alive(mahoragaAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, mahoragaAssetId);
+        DestroyAsset(mahoragaAssetId);
 
         mahoragaAssetId = -1;
     }
@@ -4075,8 +4139,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveTornado()
     {
-        if (Alive(tornadoAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, tornadoAssetId);
+        DestroyAsset(tornadoAssetId);
 
         tornadoOwned.Remove(tornadoAssetId);
         tornadoAssetId = -1;
@@ -4203,8 +4266,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveWendigo()
     {
-        if (Alive(wendigoAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, wendigoAssetId);
+        DestroyAsset(wendigoAssetId);
 
         demonHp.Remove(wendigoAssetId);
         demonBaseScale.Remove(wendigoAssetId);
@@ -4320,8 +4382,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveKingMinos()
     {
-        if (Alive(minosAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, minosAssetId);
+        DestroyAsset(minosAssetId);
 
         minosAssetId = -1;
     }
@@ -4431,6 +4492,15 @@ public abstract class ConsoleAssetPages
     private static float   ripFrozenAt;
     private static float   ripGrabberSeenAt;
     private static bool    ripLocoWasEnabled;
+
+    // The rigidbodies' own kinematic state, captured on the FIRST
+    // freeze: FreezeRb makes them kinematic and nothing in the game
+    // ever undoes that, so without this the first grab left the
+    // victim's physics kinematic for the rest of the session.
+    private static bool    ripRbPlayerCaptured;
+    private static bool    ripRbPlayerWasKinematic;
+    private static bool    ripRbTaggerCaptured;
+    private static bool    ripRbTaggerWasKinematic;
     private static Vector3 ripHeadOffset;
     private static Vector3 ripFollowPos;
     private static bool    ripFollowInit;
@@ -4531,7 +4601,31 @@ public abstract class ConsoleAssetPages
         if (player == null)
             return;
 
-        ripLocoWasEnabled = player.enabled;
+        // Only the FIRST freeze may capture the locomotion state. A
+        // second grab while somebody is already frozen sees
+        // player.enabled == false (the frozen tick holds it down) and
+        // would store false - the unfreeze would then leave GTPlayer
+        // disabled, and nothing in the game ever re-enables it: the
+        // victim could not move for the rest of the session.
+        if (!ripFrozen)
+        {
+            ripLocoWasEnabled = player.enabled;
+
+            // Same first-capture rule for the rigidbodies: record what
+            // they were BEFORE we froze them, so the unfreeze puts them
+            // back exactly as they were.
+            Rigidbody playerRb = player.GetComponent<Rigidbody>();
+
+            ripRbPlayerCaptured     = playerRb != null;
+            ripRbPlayerWasKinematic = ripRbPlayerCaptured && playerRb.isKinematic;
+
+            Rigidbody taggerRb =
+                    GorillaTagger.Instance != null ? GorillaTagger.Instance.rigidbody : null;
+
+            ripRbTaggerCaptured     = taggerRb != null;
+            ripRbTaggerWasKinematic = ripRbTaggerCaptured && taggerRb.isKinematic;
+        }
+
         ripFrozen         = true;
         ripFrozenBy       = grabberActor;
         ripFrozenHand     = grabberHand;
@@ -4563,15 +4657,35 @@ public abstract class ConsoleAssetPages
 
         GTPlayer player = GTPlayer.Instance;
 
-        if (player != null)
-        {
-            if (player.enabled != ripLocoWasEnabled)
-                player.enabled = ripLocoWasEnabled;
+        if (player != null && player.enabled != ripLocoWasEnabled)
+            player.enabled = ripLocoWasEnabled;
 
-            FreezeRb(player.GetComponent<Rigidbody>());
+        // Put the rigidbodies back the way they were found. The old
+        // code called FreezeRb here - which only ever SETS kinematic -
+        // so the first rip left both bodies kinematic forever.
+        Rigidbody playerRb = player != null ? player.GetComponent<Rigidbody>() : null;
+
+        if (ripRbPlayerCaptured && playerRb != null && !ripRbPlayerWasKinematic &&
+            playerRb.isKinematic)
+        {
+            playerRb.linearVelocity  = Vector3.zero;
+            playerRb.angularVelocity = Vector3.zero;
+            playerRb.isKinematic     = false;
         }
 
-        FreezeRb(GorillaTagger.Instance != null ? GorillaTagger.Instance.rigidbody : null);
+        ripRbPlayerCaptured = false;
+
+        Rigidbody taggerRb = GorillaTagger.Instance != null ? GorillaTagger.Instance.rigidbody : null;
+
+        if (ripRbTaggerCaptured && taggerRb != null && !ripRbTaggerWasKinematic &&
+            taggerRb.isKinematic)
+        {
+            taggerRb.linearVelocity  = Vector3.zero;
+            taggerRb.angularVelocity = Vector3.zero;
+            taggerRb.isKinematic     = false;
+        }
+
+        ripRbTaggerCaptured = false;
 
         ripHeldBy.Remove(PhotonNetwork.LocalPlayer.ActorNumber);
     }
@@ -4717,6 +4831,13 @@ public abstract class ConsoleAssetPages
         if (!freshL && !freshR)
             return;
 
+        // Re-gated on every grab, not just at switch enable: the admin
+        // list syncs live, and the ripper ends in a networked silkick -
+        // every sibling feature (scythe, sword, SSG, BFG, shield)
+        // re-checks LocalAdminAccess at hit time for the same reason.
+        if (!HamburburData.LocalAdminAccess)
+            return;
+
         // A fresh grip near somebody starts the grab.
         GorillaTagger tagger = GorillaTagger.Instance;
 
@@ -4822,7 +4943,10 @@ public abstract class ConsoleAssetPages
         GTConsole.ExecuteCommand("shake", ReceiverGroup.All, 0.35f, 1.1f, false);
         GTConsole.ExecuteCommand("notify", ReceiverGroup.All, nick + " was ripped apart!");
 
-        if (!string.IsNullOrEmpty(id))
+        // The kick is moderation: admin-gated at fire time, so losing
+        // the admin entry mid-session disarms the silkick even if the
+        // hold started while it was still granted.
+        if (!string.IsNullOrEmpty(id) && HamburburData.LocalAdminAccess)
             CoroutineManager.Instance.StartCoroutine(RipKick(id, 0.6f));
     }
 
@@ -4831,16 +4955,33 @@ public abstract class ConsoleAssetPages
     // has its own failsafe.
     private static IEnumerator RipKick(string userId, float delay)
     {
+        // The room the tear happened in: a room change inside the delay
+        // must not fire a silkick for a user id that belongs to the
+        // previous room.
+        string room = PhotonNetwork.CurrentRoom != null ? PhotonNetwork.CurrentRoom.Name : null;
+
         yield return new WaitForSeconds(delay);
 
-        if (PhotonNetwork.InRoom)
-            GTConsole.ExecuteCommand("silkick", ReceiverGroup.All, userId);
+        if (!PhotonNetwork.InRoom)
+            yield break;
+
+        if (PhotonNetwork.CurrentRoom == null || PhotonNetwork.CurrentRoom.Name != room)
+            yield break;
+
+        GTConsole.ExecuteCommand("silkick", ReceiverGroup.All, userId);
     }
 
-    private static IEnumerator RipVictimRelease(float delay)
+    // The delayed unfreeze carries the generation it was scheduled for:
+    // if the victim was re-grabbed inside the delay window, ripFrozenAt
+    // has moved on and this stale release must stand down - otherwise it
+    // drops the NEW hold and (with the old capture bug) locked the
+    // victim's locomotion off for good.
+    private static IEnumerator RipVictimRelease(float delay, float token)
     {
         yield return new WaitForSeconds(delay);
-        RipUnfreeze();
+
+        if (ripFrozen && Mathf.Abs(ripFrozenAt - token) < 0.001f)
+            RipUnfreeze();
     }
 
     // Every screen that receives the tear: hide the real body, throw the
@@ -4946,7 +5087,7 @@ public abstract class ConsoleAssetPages
         // kick either takes them away or (for an admin) fails, and in
         // both cases they must not stay suspended.
         if (victimActor == PhotonNetwork.LocalPlayer.ActorNumber)
-            CoroutineManager.Instance.StartCoroutine(RipVictimRelease(1.5f));
+            CoroutineManager.Instance.StartCoroutine(RipVictimRelease(1.5f, ripFrozenAt));
     }
 
     private static Vector3 RipCentre(VRRig rig)
@@ -4989,7 +5130,7 @@ public abstract class ConsoleAssetPages
             if (flesh.HasProperty("_Color"))
                 flesh.SetColor("_Color", meat);
 
-            rend.material = flesh;
+            SetFxMaterial(rend, flesh);
         }
 
         Rigidbody rb = chunk.AddComponent<Rigidbody>();
@@ -6399,7 +6540,7 @@ public abstract class ConsoleAssetPages
             replacement.SetColor("_EmissionColor", CurrentSteamIconColor());
             replacement.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
 
-            renderer.sharedMaterial = replacement;
+            SetFxMaterial(renderer, replacement);
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             renderer.receiveShadows = false;
 
@@ -6480,7 +6621,7 @@ public abstract class ConsoleAssetPages
         {
             Material particleMaterial = new Material(particleShader);
             particleMaterial.mainTexture = GetSteamParticleTexture();
-            particleRenderer.material = particleMaterial;
+            SetFxMaterial(particleRenderer, particleMaterial);
         }
 
         particleRenderer.renderMode = ParticleSystemRenderMode.Billboard;
@@ -6524,7 +6665,7 @@ public abstract class ConsoleAssetPages
         {
             Material sparkMaterial = new Material(particleShader);
             sparkMaterial.mainTexture = GetSteamParticleTexture();
-            sparkRenderer.material = sparkMaterial;
+            SetFxMaterial(sparkRenderer, sparkMaterial);
         }
 
         sparkRenderer.renderMode = ParticleSystemRenderMode.Billboard;
@@ -6543,7 +6684,7 @@ public abstract class ConsoleAssetPages
         {
             Material trailMaterial = new Material(particleShader);
             trailMaterial.mainTexture = GetSteamParticleTexture();
-            trail.material = trailMaterial;
+            SetFxMaterial(trail, trailMaterial);
         }
 
         ApplySteamIconTrailColor(trail, CurrentSteamIconColor());
@@ -6580,7 +6721,7 @@ public abstract class ConsoleAssetPages
             {
                 steamIconShockwaveMat = new Material(shader);
                 steamIconShockwaveMat.mainTexture = GetShockwaveTexture();
-                steamIconShockwave.GetComponent<Renderer>().sharedMaterial = steamIconShockwaveMat;
+                SetFxMaterial(steamIconShockwave.GetComponent<Renderer>(), steamIconShockwaveMat);
             }
 
             steamIconShockwave.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -6763,8 +6904,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveJpLogo()
     {
-        if (Alive(logoAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, logoAssetId);
+        DestroyAsset(logoAssetId);
 
         logoAssetId = -1;
     }
@@ -6855,6 +6995,12 @@ public abstract class ConsoleAssetPages
 
     public static void SpawnPeak()
     {
+        // Re-entry guard like the scythe, sword and cat spawns: a
+        // double-call would overwrite peakAssetId and leak the first
+        // screen with nobody holding its id.
+        if (peakAssetId >= 0)
+            return;
+
         if (!CanSpawn(out string reason))
         {
             // Saved switch states replay at startup before a room exists;
@@ -6937,8 +7083,19 @@ public abstract class ConsoleAssetPages
 
         peakAssetId = -1;
 
-        if (!Alive(id))
+        if (id < 0)
             return;
+
+        if (!Alive(id))
+        {
+            // Still downloading: Console's destroy handler waits out the
+            // load and takes the screen down the moment it lands - the
+            // old early return orphaned a peak that arrived a second
+            // later with nobody holding its id.
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, id);
+
+            return;
+        }
 
         // Hand the copy to Console.PeakAnimate: its loop sees the flag,
         // fades every renderer out through _BaseColor alpha over a couple
@@ -7018,6 +7175,11 @@ public abstract class ConsoleAssetPages
     private static int catHandAssetId = -1;
     private static int catHeadAssetId = -1;
 
+    // Bumped by every new piece-spawn run, by RemoveCats and by the
+    // room reset: a run that wakes up to a newer generation stands down
+    // instead of racing it (see SpawnCatsPieces).
+    private static int catsSpawnEpoch;
+
     public static string CatsDisplay()
     {
         ButtonInfo button = Buttons.GetIndex("Cats");
@@ -7076,14 +7238,28 @@ public abstract class ConsoleAssetPages
     // appears the head still gets its turn instead of hanging behind it.
     private static IEnumerator SpawnCatsPieces()
     {
-        SendCat(CatHandAsset, catHandAssetId, CatHandAnchor, CatHandScale);
+        // Capture the generation and BOTH ids up front: a toggle off/on
+        // during the ten-second wait used to leave this stale run racing
+        // the fresh one - double-spawning the head cat, or this run's
+        // failure branch killing the new attempt's switch and ids with
+        // a bogus "failed to download" toast.
+        int epoch  = ++catsSpawnEpoch;
+        int handId = catHandAssetId;
+        int headId = catHeadAssetId;
+
+        SendCat(CatHandAsset, handId, CatHandAnchor, CatHandScale);
 
         float giveUp = Time.time + 10f;
 
-        while (!Alive(catHandAssetId) && Time.time < giveUp)
+        while (!Alive(handId) && Time.time < giveUp)
             yield return null;
 
-        if (!Alive(catHandAssetId))
+        // Somebody toggled us off, respawned us, or left the room while
+        // we waited: the ids and the switch belong to a newer owner now.
+        if (epoch != catsSpawnEpoch)
+            yield break;
+
+        if (!Alive(handId))
         {
             // The bundle never arrived (host unreachable, or the file not
             // published yet). Clear the ids and flip the switch so the next
@@ -7098,8 +7274,8 @@ public abstract class ConsoleAssetPages
             yield break;
         }
 
-        SendCat(CatHeadAsset, catHeadAssetId, CatHeadAnchor, CatHeadScale);
-        GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, catHeadAssetId, CatsSound,
+        SendCat(CatHeadAsset, headId, CatHeadAnchor, CatHeadScale);
+        GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, headId, CatsSound,
                 CatsClip);
     }
 
@@ -7304,14 +7480,16 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveCats()
     {
-        if (Alive(catHandAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, catHandAssetId);
+        // Cancels a piece-spawn still waiting on its download, so the
+        // stale run cannot toast or flip the switch after this removal.
+        catsSpawnEpoch++;
 
-        if (Alive(catHeadAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, catHeadAssetId);
+        DestroyAsset(catHandAssetId);
+        DestroyAsset(catHeadAssetId);
 
         catHandAssetId = -1;
         catHeadAssetId = -1;
+        catsSpawnEpoch++;
     }
 
     // ---------------------------------------------------------------------
@@ -7389,8 +7567,7 @@ public abstract class ConsoleAssetPages
         // Cancels a spawn that is still waiting on the teleport.
         tvSpawnEpoch++;
 
-        if (Alive(tvAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, tvAssetId);
+        DestroyAsset(tvAssetId);
 
         tvAssetId = -1;
     }
@@ -7428,6 +7605,14 @@ public abstract class ConsoleAssetPages
             head     = localRig != null && localRig.head != null && localRig.head.rigTarget != null
                                ? localRig.head.rigTarget.transform
                                : null;
+
+            // Before EITHER failure branch: a superseded spawn (toggle
+            // off/on, RemoveBigTV, room reset all bump the epoch) must
+            // not flip the switch or toast while the newer spawn is in
+            // flight - that orphaned the new TV's id behind a row that
+            // read OFF.
+            if (tvSpawnEpoch != epoch)
+                yield break;
 
             if (head == null)
             {
@@ -7538,6 +7723,39 @@ public abstract class ConsoleAssetPages
             GTConsole.ConsoleAssets.TryGetValue(assetId, out GTConsole.ConsoleAsset asset) &&
             asset.AssetObject != null;
 
+    // Destroy by REQUESTED id, never by Alive: a fresh spawn is not in
+    // the table until its bundle finishes loading, so an Alive guard
+    // skipped the destroy during the download window and the asset
+    // landed later with nobody holding its id - it stood in the room
+    // until the next room change (and rode every future joiner in).
+    // Console's destroy handler waits up to ten seconds for the id, so
+    // this also cancels a spawn that has not landed yet.
+    private static void DestroyAsset(int assetId)
+    {
+        if (assetId >= 0)
+            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, assetId);
+    }
+
+    // Assign a runtime-built material to a renderer and hook its
+    // cleanup. Unity does NOT free a Material when the GameObject using
+    // it dies, so every flash / bullet / ball / gore chunk / steam puff
+    // used to leak one per shot until the next scene load - the
+    // cleaner takes the material down with the object.
+    private static void SetFxMaterial(Renderer renderer, Material material)
+    {
+        if (renderer == null || material == null)
+            return;
+
+        renderer.material = material;
+
+        RiftixMaterialCleaner cleaner = renderer.GetComponent<RiftixMaterialCleaner>();
+
+        if (cleaner == null)
+            cleaner = renderer.gameObject.AddComponent<RiftixMaterialCleaner>();
+
+        cleaner.Track(material);
+    }
+
     // Console clears every asset when the room is left (ClearConsoleAssets):
     // every switch goes with them, so they must read OFF again instead of
     // claiming assets that no longer exist.
@@ -7564,6 +7782,15 @@ public abstract class ConsoleAssetPages
         SetSwitchOff("Demon Domain");
         SetSwitchOff("DOOM SSG");
         SetSwitchOff("DOOM Shield");
+
+        // The guns and hand tools the list above forgot: without these
+        // the rows read ON with no asset behind them after a room change,
+        // and the first press is a wasted no-op remove.
+        SetSwitchOff("BFG 9000");
+        SetSwitchOff("Portal Gun");
+        SetSwitchOff("Scythe");
+        SetSwitchOff("Keyboard Sword");
+        SetSwitchOff("Mahoraga");
 
         pictureAssetId    = -1;
         hammerAssetId     = -1;
@@ -7592,6 +7819,20 @@ public abstract class ConsoleAssetPages
         // that held the asset.
         wendigoAssetId = -1;
 
+        // Mahoraga likewise: the stale id made its spawn guard
+        // (id >= 0) refuse every spawn in the next room.
+        mahoragaAssetId = -1;
+
+        // Portal gun, scythe and keyboard sword are room-bound the same
+        // way - ClearConsoleAssets took the assets, so the ids and the
+        // secondary pieces (the portal itself, the sword's wind) go too,
+        // or their spawn guards block the next room's spawns.
+        portalGunAssetId = -1;
+        portalAssetId    = -1;
+        scytheAssetId    = -1;
+        kbSwordAssetId   = -1;
+        kbWindAssetId    = -1;
+
         // The shotgun and the demons it hunts are room-bound too: the
         // id, the kick/flash state and every hit point table go with
         // the room that held the assets.
@@ -7599,6 +7840,7 @@ public abstract class ConsoleAssetPages
         DropSsgFX();
         demonHp.Clear();
         demonBaseScale.Clear();
+        demonDying.Clear();
 
         // The BFG is room-bound the same way: the id and every scrap
         // of ball, spark and beam in the air go with the room.
@@ -7828,11 +8070,8 @@ public abstract class ConsoleAssetPages
 
     public static void RemovePortalGun()
     {
-        if (Alive(portalAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, portalAssetId);
-
-        if (Alive(portalGunAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, portalGunAssetId);
+        DestroyAsset(portalAssetId);
+        DestroyAsset(portalGunAssetId);
 
         portalAssetId    = -1;
         portalGunAssetId = -1;
@@ -7843,8 +8082,20 @@ public abstract class ConsoleAssetPages
     // same disc at the same spot. The loop dies with the gun or the room.
     private static IEnumerator PortalTrigger()
     {
-        bool  wasDown   = false;
-        float nextEdge  = 0f;
+        // The bundle lands asynchronously: Alive is false the instant
+        // this starts (Unity runs it to its first yield on the spot), so
+        // the old while failed on frame one and the grip NEVER opened a
+        // portal for the whole session. Wait for the gun, then watch it.
+        float giveUp = Time.time + 12f;
+
+        while (!Alive(portalGunAssetId) && Time.time < giveUp)
+            yield return null;
+
+        // Prime the edge from the real grip state: if you are already
+        // squeezing when the gun comes up, that hold must open the
+        // portal on its way OUT, not fire a phantom edge on frame one.
+        bool  wasDown  = ControllerInputPoller.instance.leftGrab;
+        float nextEdge = 0f;
 
         while (Alive(portalGunAssetId))
         {
@@ -7854,7 +8105,12 @@ public abstract class ConsoleAssetPages
             {
                 nextEdge = Time.time + 0.8f;
 
-                if (Alive(portalAssetId))
+                // Toggle by REQUESTED id, not by Alive: a portal still
+                // downloading is just as much "up" as a visible one, and
+                // spawning a second here orphaned the first (nobody ever
+                // held its id again). asset-destroy waits up to ten
+                // seconds for the id, so this also cancels a late land.
+                if (portalAssetId >= 0)
                 {
                     GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, portalAssetId);
                     portalAssetId = -1;
@@ -7892,8 +8148,9 @@ public abstract class ConsoleAssetPages
             yield return null;
         }
 
-        // Gun gone (or toggle off): take the portal with it.
-        if (Alive(portalAssetId))
+        // Gun gone (or toggle off): take the portal with it - by id, so a
+        // portal mid-download is cancelled instead of orphaned.
+        if (portalAssetId >= 0)
         {
             GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, portalAssetId);
             portalAssetId = -1;
@@ -8002,8 +8259,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveScythe()
     {
-        if (Alive(scytheAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, scytheAssetId);
+        DestroyAsset(scytheAssetId);
 
         scytheAssetId = -1;
     }
@@ -8069,6 +8325,15 @@ public abstract class ConsoleAssetPages
     // someone from sweeping the whole room.
     private static IEnumerator WatchScytheSwing(int assetId)
     {
+        // The bundle lands asynchronously: Alive is false the instant
+        // this starts (Unity runs it to its first yield on the spot),
+        // so the old while failed on frame one and the swing-kick
+        // never armed. Wait for the blade, then watch it.
+        float giveUp = Time.time + 12f;
+
+        while (!Alive(assetId) && Time.time < giveUp)
+            yield return null;
+
         float nextKick = 0f;
 
         while (Alive(assetId) && HamburburData.LocalAdminAccess)
@@ -8188,11 +8453,8 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveKbSword()
     {
-        if (Alive(kbSwordAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, kbSwordAssetId);
-
-        if (Alive(kbWindAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, kbWindAssetId);
+        DestroyAsset(kbSwordAssetId);
+        DestroyAsset(kbWindAssetId);
 
         kbSwordAssetId = -1;
         kbWindAssetId  = -1;
@@ -8260,6 +8522,14 @@ public abstract class ConsoleAssetPages
     // cannot sweep the whole room.
     private static IEnumerator WatchKbSword(int assetId)
     {
+        // Same async-load wait as the hammer and scythe watchers:
+        // without it the loop evaluated once before the bundle landed,
+        // failed, and the sword's swish and knockback never armed.
+        float giveUp = Time.time + 12f;
+
+        while (!Alive(assetId) && Time.time < giveUp)
+            yield return null;
+
         float    nextHit      = 0f;
         float    nextSlash    = 0f;
         Vector3  previous     = Vector3.zero;
@@ -8345,7 +8615,9 @@ public abstract class ConsoleAssetPages
     // and the hit cooldown keeps them apart.
     private static void SpawnKbWind(Vector3 position)
     {
-        if (Alive(kbWindAssetId))
+        // Requested-id busy check: a wind still downloading is not Alive
+        // yet, and spawning over it orphaned the first puff forever.
+        if (kbWindAssetId >= 0)
             return;
 
         kbWindAssetId = GTConsole.GetFreeAssetID();
@@ -8364,9 +8636,9 @@ public abstract class ConsoleAssetPages
     {
         yield return new WaitForSeconds(1.2f);
 
-        if (Alive(id) && kbWindAssetId == id)
+        if (kbWindAssetId == id)
         {
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, id);
+            DestroyAsset(id);
             kbWindAssetId = -1;
         }
     }
@@ -8727,6 +8999,11 @@ public abstract class ConsoleAssetPages
     // the shotgun spends the first and the death sequence reads the
     // second back (the bodyguard ships at 0.65 of the stalker's size).
     private static readonly Dictionary<int, int>   demonHp        = new();
+
+    // Demons whose kill sequence is running: their HP entry is gone
+    // but the asset still lives for the death animation. Hits must
+    // skip them or the stamp-if-missing fallback resurrects a corpse.
+    private static readonly HashSet<int>           demonDying     = new();
     private static readonly Dictionary<int, float> demonBaseScale = new();
 
     public static string SsgDisplay()
@@ -8779,8 +9056,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveSsg()
     {
-        if (Alive(ssgAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, ssgAssetId);
+        DestroyAsset(ssgAssetId);
 
         ssgAssetId = -1;
         DropSsgFX();
@@ -8948,6 +9224,14 @@ public abstract class ConsoleAssetPages
             if (!Alive(id))
                 continue;
 
+            // A demon mid-death-animation is already slain: the kill
+            // removed its HP entry, so a hit landing in the 0.28 s
+            // window would re-stamp it (bogus "HP left" toast, knockback
+            // on a corpse) and orphan that fresh entry until the next
+            // room reset.
+            if (demonDying.Contains(id))
+                continue;
+
             // A demon stamped when it spawned is the normal case; one
             // that slipped in without (a saved state from before this
             // build) still gets its full three points on first contact.
@@ -9025,10 +9309,7 @@ public abstract class ConsoleAssetPages
         {
             // The house's unlit material (FinaleOpaqueMaterial) - hot
             // orange, bright in a dark arena without a light of its own.
-            Material material = FinaleOpaqueMaterial(new Color(1f, 0.72f, 0.3f));
-
-            if (material != null)
-                renderer.sharedMaterial = material;
+            SetFxMaterial(renderer, FinaleOpaqueMaterial(new Color(1f, 0.72f, 0.3f)));
         }
 
         ssgBullets.Add(new SsgBullet
@@ -9191,6 +9472,10 @@ public abstract class ConsoleAssetPages
     // used), so the whole room watches it go down.
     private static IEnumerator SsgKillDemon(int id)
     {
+        // Flagged for the whole death animation so a hit landing in the
+        // window skips the corpse instead of re-stamping it.
+        demonDying.Add(id);
+
         demonHp.Remove(id);
 
         float scale = 1f;
@@ -9227,6 +9512,8 @@ public abstract class ConsoleAssetPages
             yield return new WaitForSeconds(0.07f);
         }
 
+        // The asset was proven alive when the kill started; if a remove
+        // took it down mid-animation there is nothing left to destroy.
         if (Alive(id))
             GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, id);
 
@@ -9240,6 +9527,8 @@ public abstract class ConsoleAssetPages
             domainGuardId = -1;
 
         NotifiLib.SendNotification("<color=red>Demon slain.</color>");
+
+        demonDying.Remove(id);
     }
 
     // A demon arrives with its hit points and spawn scale stamped on it,
@@ -9432,8 +9721,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveBfg()
     {
-        if (Alive(bfgAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, bfgAssetId);
+        DestroyAsset(bfgAssetId);
 
         bfgAssetId = -1;
         DropBfgFX();
@@ -9594,10 +9882,7 @@ public abstract class ConsoleAssetPages
 
         if (coreRenderer != null)
         {
-            Material material = FinaleOpaqueMaterial(new Color(0.45f, 1f, 0.4f));
-
-            if (material != null)
-                coreRenderer.sharedMaterial = material;
+            SetFxMaterial(coreRenderer, FinaleOpaqueMaterial(new Color(0.45f, 1f, 0.4f)));
         }
 
         GameObject halo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
@@ -9612,7 +9897,7 @@ public abstract class ConsoleAssetPages
             Material material = FinaleTransparentMaterial(new Color(0.4f, 1f, 0.45f, 0.35f));
 
             if (material != null)
-                haloRenderer.sharedMaterial = material;
+                SetFxMaterial(haloRenderer, material);
             else
                 Object.Destroy(halo);
         }
@@ -9627,7 +9912,7 @@ public abstract class ConsoleAssetPages
         Material trailMaterial = FinaleTransparentMaterial(new Color(0.4f, 1f, 0.45f, 0.8f));
 
         if (trailMaterial != null)
-            trail.material = trailMaterial;
+            SetFxMaterial(trail, trailMaterial);
 
         Gradient gradient = new();
         gradient.SetKeys(
@@ -9753,6 +10038,11 @@ public abstract class ConsoleAssetPages
             if (!Alive(id))
                 continue;
 
+            // Same corpse guard as the shotgun: no re-stamp, no
+            // knockback, no phantom HP toast while the death plays.
+            if (demonDying.Contains(id))
+                continue;
+
             // A demon stamped when it spawned is the normal case; one
             // that slipped in without still gets its full three points.
             if (!demonHp.ContainsKey(id))
@@ -9793,6 +10083,11 @@ public abstract class ConsoleAssetPages
     private static IEnumerator BfgZapBeam(Vector3 from, Vector3 to, int id, int damage,
             Vector3 shove)
     {
+        // Which gun this shot belongs to: if it is switched off (or the
+        // room changes) during the beam's flight, DropBfgFX has already
+        // taken the visual down and the damage must not land from an
+        // invisible shot.
+        int     gun    = bfgAssetId;
         Vector3 span   = to - from;
         float   length = span.magnitude;
         GameObject beam = null;
@@ -9811,10 +10106,7 @@ public abstract class ConsoleAssetPages
 
             if (renderer != null)
             {
-                Material material = FinaleOpaqueMaterial(new Color(0.5f, 1f, 0.45f));
-
-                if (material != null)
-                    renderer.sharedMaterial = material;
+                SetFxMaterial(renderer, FinaleOpaqueMaterial(new Color(0.5f, 1f, 0.45f)));
             }
 
             bfgBeams.Add(beam);
@@ -9826,6 +10118,11 @@ public abstract class ConsoleAssetPages
             if (beam != null)
                 Object.Destroy(beam);
         }
+
+        // The gun may have gone (switch off, room change) while the
+        // beam was in the air - no invisible hit.
+        if (bfgAssetId != gun)
+            yield break;
 
         BfgHurtDemon(id, damage, shove);
     }
@@ -9842,12 +10139,18 @@ public abstract class ConsoleAssetPages
         Material material = FinaleTransparentMaterial(new Color(0.45f, 1f, 0.5f, 0.75f));
 
         if (material != null)
-            ring.GetComponent<Renderer>().sharedMaterial = material;
+            SetFxMaterial(ring.GetComponent<Renderer>(), material);
         else
         {
             Object.Destroy(ring);
             yield break;
         }
+
+        // One slot: a second detonation closer than the ring's own life
+        // would strand the older ring animating past a Remove or a room
+        // change - take the old one down first.
+        if (bfgShock != null)
+            UnityEngine.Object.Destroy(bfgShock);
 
         bfgShock = ring;
 
@@ -9897,10 +10200,7 @@ public abstract class ConsoleAssetPages
 
             if (renderer != null)
             {
-                Material material = FinaleOpaqueMaterial(new Color(0.5f, 1f, 0.45f));
-
-                if (material != null)
-                    renderer.sharedMaterial = material;
+                SetFxMaterial(renderer, FinaleOpaqueMaterial(new Color(0.5f, 1f, 0.45f)));
             }
 
             bfgSparks.Add(new BfgSpark
@@ -10178,8 +10478,7 @@ public abstract class ConsoleAssetPages
 
     public static void RemoveShield()
     {
-        if (Alive(shieldAssetId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, shieldAssetId);
+        DestroyAsset(shieldAssetId);
 
         shieldAssetId = -1;
         shieldTriggerWasHeld = false;
@@ -11136,6 +11435,13 @@ public abstract class ConsoleAssetPages
         yield return null;
         yield return null;
 
+        // Re-check AFTER the teleport yields: DomainCleanup or the room
+        // reset landing in those two frames would otherwise re-paint
+        // the rig black with no domain up, and spawn the pieces with
+        // id -1 (an asset nothing can ever destroy).
+        if (domainEpoch != epoch)
+            yield break;
+
         DomainApplyRig();
 
         SendDomainPiece(DomainHornsAsset, domainHornsId, DomainHornsAnchor);
@@ -11174,6 +11480,11 @@ public abstract class ConsoleAssetPages
     // with it. FitDomainPiece lands the real pose once it exists.
     private static void SendDomainPiece(string assetName, int assetId, int anchorSlot)
     {
+        // A cleaned-up domain hands over id -1: spawning that would
+        // create an asset keyed -1 that nothing can ever destroy.
+        if (assetId < 0)
+            return;
+
         GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, DomainBundle, assetName, assetId);
         GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, assetId);
         GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, assetId, anchorSlot,
@@ -11292,6 +11603,12 @@ public abstract class ConsoleAssetPages
         if (domainSwordId == swordId && Alive(swordId))
             yield return FitDomainPiece(swordId, false);
 
+        // The fit waits up to fifteen seconds: the domain may be gone
+        // by the time it returns, and the rig must not be re-painted
+        // black for a domain that no longer exists.
+        if (domainEpoch != epoch)
+            yield break;
+
         DomainApplyRig();
     }
 
@@ -11309,20 +11626,14 @@ public abstract class ConsoleAssetPages
     {
         domainEpoch++;
 
-        if (Alive(domainArenaId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, domainArenaId);
-
-        if (Alive(domainHornsId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, domainHornsId);
-
-        if (Alive(domainSwordId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, domainSwordId);
-
-        if (Alive(domainGuardId))
-            GTConsole.ExecuteCommand("asset-destroy", ReceiverGroup.All, domainGuardId);
+        DestroyAsset(domainArenaId);
+        DestroyAsset(domainHornsId);
+        DestroyAsset(domainSwordId);
+        DestroyAsset(domainGuardId);
 
         demonHp.Remove(domainGuardId);
         demonBaseScale.Remove(domainGuardId);
+        demonDying.Remove(domainGuardId);
 
         domainArenaId = -1;
         domainHornsId = -1;
@@ -11659,5 +11970,31 @@ public abstract class ConsoleAssetPages
         reason = null;
 
         return true;
+    }
+}
+
+// Hangs on any renderer that received a runtime-built material (see
+// SetFxMaterial): Unity does not free Materials when their GameObject
+// dies, so without this every FX cycle leaked its materials until an
+// asset purge. Destroying the object now takes the material with it.
+public sealed class RiftixMaterialCleaner : MonoBehaviour
+{
+    private readonly List<Material> tracked = new();
+
+    public void Track(Material material)
+    {
+        if (material != null && !tracked.Contains(material))
+            tracked.Add(material);
+    }
+
+    private void OnDestroy()
+    {
+        foreach (Material material in tracked)
+        {
+            if (material != null)
+                Destroy(material);
+        }
+
+        tracked.Clear();
     }
 }
