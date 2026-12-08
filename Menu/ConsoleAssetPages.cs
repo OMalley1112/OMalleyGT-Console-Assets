@@ -9626,6 +9626,18 @@ public abstract class ConsoleAssetPages
     private const int   BfgDirectDamage = 3;
     private const int   BfgSplashDamage = 1;
 
+    // FX tuning: the ball's layered shells and orbiting motes, the
+    // blast's spark count, the zap's glow sheath, and the shock's
+    // three rings. Purely visual - damage and radius above do not move.
+    private const float BfgBallCoreSize   = 0.16f;
+    private const float BfgBallShellSize  = 0.34f;
+    private const float BfgBallHaloSize   = 0.58f;
+    private const int   BfgSparkCount     = 34;
+    private const float BfgBeamCoreWidth  = 0.055f;
+    private const float BfgBeamGlowWidth  = 0.17f;
+    private const float BfgBeamLife       = 0.20f;
+    private const float BfgShockDuration  = 0.45f;
+
     // The kick: this long, this far back into the palm, this much rise.
     private const float BfgRecoilLength = 0.24f;
     private const float BfgRecoilKick   = 0.10f;
@@ -9643,24 +9655,35 @@ public abstract class ConsoleAssetPages
     // One energy ball in flight: its visual (core, halo and trail),
     // which way it sails, how much further it has to go and when it
     // was born - the blast is spent on arrival, not at the trigger,
-    // so the room watches the ball land.
+    // so the room watches the ball land. The layered shells, glow
+    // light and orbiting motes hang off the root so DropBfgFX takes
+    // the whole thing in one Destroy.
     private sealed class BfgBall
     {
         public GameObject Visual;
         public Vector3    Dir;
         public float      Remaining;
         public float      Born;
+        public Transform  Core;
+        public Transform  Shell;
+        public Transform  MoteA;
+        public Transform  MoteB;
+        public Light      Glow;
     }
 
     private static readonly List<BfgBall> bfgBalls = new();
 
     // One scrap of blast debris: a green sliver that flies, drags and
-    // shrinks until its deadline.
+    // shrinks until its deadline. BaseScale is the size it was born
+    // at, so the shrink in BfgFlySparks scales each spark down from
+    // its own shape instead of flattening every one to a sliver.
     private sealed class BfgSpark
     {
         public GameObject Visual;
         public Vector3    Vel;
         public float      Until;
+        public float      Born;
+        public Vector3    BaseScale;
     }
 
     private static readonly List<BfgSpark> bfgSparks = new();
@@ -9668,6 +9691,11 @@ public abstract class ConsoleAssetPages
     // Zap beams standing in the room, kept so DropBfgFX can take them
     // down with the gun that fired them.
     private static readonly List<GameObject> bfgBeams = new();
+
+    // Blast clouds standing in the room: they mostly expire on their
+    // own clock, but a switch-off mid-burst must take them down now
+    // rather than leave green haze hanging after the button reads OFF.
+    private static readonly List<GameObject> bfgClouds = new();
 
     private static GameObject bfgShock;
 
@@ -9854,7 +9882,15 @@ public abstract class ConsoleAssetPages
         Vector3 muzzle = gun.TransformPoint(0f, BfgMuzzleUp, BfgMuzzleForward);
         Vector3 dir    = gun.TransformDirection(Vector3.forward);
 
-        SsgFlashAt(muzzle, 9f, 14f, 0.10f, new Color(0.35f, 1f, 0.4f));
+        SsgFlashAt(muzzle, 11f, 17f, 0.12f, new Color(0.35f, 1f, 0.4f));
+
+        // A tight puff of plasma at the slit as the ball climbs out -
+        // the flash lights the room, this one gives the muzzle itself
+        // something to exhale. No drag here: the puff should punch
+        // forward with the ball, not hang at the muzzle.
+        BfgParticleCloud(muzzle + dir * 0.1f, 26, new Color(0.55f, 1f, 0.5f, 0.9f),
+                new ParticleSystem.MinMaxCurve(2.5f, 6.5f),
+                new ParticleSystem.MinMaxCurve(0.04f, 0.12f), 0.4f, 0.4f, false);
 
         GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, bfgAssetId, "Sound", null);
 
@@ -9866,35 +9902,28 @@ public abstract class ConsoleAssetPages
         BfgSpawnBall(muzzle, dir);
     }
 
-    // One energy ball: a bright green core, a transparent halo around
-    // it and a comet trail behind, riding out of the slit a hand's
-    // width clear of the bore.
+    // One energy ball, built in layers so it reads as a boiling
+    // plasma globe rather a single sphere: a white-hot core inside a
+    // bright shell inside a soft halo, two motes orbiting the whole
+    // thing, a green point light riding with it so the room it flies
+    // through is lit by it, and a comet trail behind. Everything hangs
+    // off the root, so one Destroy clears the lot.
     private static void BfgSpawnBall(Vector3 muzzle, Vector3 dir)
     {
         GameObject ball = new("RIFTIX_BfgBall");
 
-        GameObject core = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        Object.Destroy(core.GetComponent<Collider>());
-        core.transform.SetParent(ball.transform, false);
-        core.transform.localScale = Vector3.one * 0.16f;
-
-        Renderer coreRenderer = core.GetComponent<Renderer>();
-
-        if (coreRenderer != null)
-        {
-            SetFxMaterial(coreRenderer, FinaleOpaqueMaterial(new Color(0.45f, 1f, 0.4f)));
-        }
-
+        // Halo: the soft outer glow that makes the ball look bigger
+        // than its hit size and blurs its edge against dark walls.
         GameObject halo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
         Object.Destroy(halo.GetComponent<Collider>());
         halo.transform.SetParent(ball.transform, false);
-        halo.transform.localScale = Vector3.one * 0.30f;
+        halo.transform.localScale = Vector3.one * BfgBallHaloSize;
 
         Renderer haloRenderer = halo.GetComponent<Renderer>();
 
         if (haloRenderer != null)
         {
-            Material material = FinaleTransparentMaterial(new Color(0.4f, 1f, 0.45f, 0.35f));
+            Material material = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.4f, 0.22f));
 
             if (material != null)
                 SetFxMaterial(haloRenderer, material);
@@ -9902,10 +9931,61 @@ public abstract class ConsoleAssetPages
                 Object.Destroy(halo);
         }
 
+        // Shell: the bright green body of the ball, slightly
+        // transparent so the core burns through it.
+        GameObject shell = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Object.Destroy(shell.GetComponent<Collider>());
+        shell.transform.SetParent(ball.transform, false);
+        shell.transform.localScale = Vector3.one * BfgBallShellSize;
+
+        Renderer shellRenderer = shell.GetComponent<Renderer>();
+
+        if (shellRenderer != null)
+        {
+            Material material = FinaleTransparentMaterial(new Color(0.45f, 1f, 0.45f, 0.55f));
+
+            if (material != null)
+                SetFxMaterial(shellRenderer, material);
+            else
+                Object.Destroy(shell);
+        }
+
+        // Core: the white-hot centre, opaque so it never washes out.
+        GameObject core = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Object.Destroy(core.GetComponent<Collider>());
+        core.transform.SetParent(ball.transform, false);
+        core.transform.localScale = Vector3.one * BfgBallCoreSize;
+
+        Renderer coreRenderer = core.GetComponent<Renderer>();
+
+        if (coreRenderer != null)
+        {
+            SetFxMaterial(coreRenderer, FinaleOpaqueMaterial(new Color(0.85f, 1f, 0.6f)));
+        }
+
+        // Two motes orbiting on different axes: the ball visibly
+        // churns instead of sliding down the room.
+        Transform moteA = BfgMakeMote(ball.transform, 0.30f, 0.055f);
+        Transform moteB = BfgMakeMote(ball.transform, 0.34f, 0.045f);
+
+        // The light it carries: this is what sells the blast in a dark
+        // arena - the ball paints green on every wall it passes.
+        GameObject glowObject = new("RIFTIX_BfgGlow");
+        glowObject.transform.SetParent(ball.transform, false);
+
+        Light glow = glowObject.AddComponent<Light>();
+        glow.type      = LightType.Point;
+        glow.color     = new Color(0.4f, 1f, 0.45f);
+        glow.range     = 7f;
+        glow.intensity = 3.4f;
+        glow.shadows   = LightShadows.None;
+
+        // Two trails: a wide soft one for the smear and a thin bright
+        // filament down its middle, so the comet has a spine.
         TrailRenderer trail = ball.AddComponent<TrailRenderer>();
-        trail.time                 = 0.45f;
+        trail.time                 = 0.55f;
         trail.minVertexDistance    = 0.02f;
-        trail.widthCurve           = AnimationCurve.EaseInOut(0f, 0.34f, 1f, 0.02f);
+        trail.widthCurve           = AnimationCurve.EaseInOut(0f, 0.42f, 1f, 0.02f);
         trail.shadowCastingMode    = UnityEngine.Rendering.ShadowCastingMode.Off;
         trail.receiveShadows       = false;
 
@@ -9916,9 +9996,38 @@ public abstract class ConsoleAssetPages
 
         Gradient gradient = new();
         gradient.SetKeys(
-                new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
-                new[] { new GradientAlphaKey(0.8f, 0f), new GradientAlphaKey(0f, 1f) });
+                new[]
+                {
+                        new GradientColorKey(new Color(0.55f, 1f, 0.5f), 0f),
+                        new GradientColorKey(new Color(0.3f, 1f, 0.4f), 1f),
+                },
+                new[] { new GradientAlphaKey(0.85f, 0f), new GradientAlphaKey(0f, 1f) });
         trail.colorGradient = gradient;
+
+        // The spine trail rides a child at the ball's centre: two
+        // TrailRenderers stacked on one object is not something to
+        // rely on, and a child at the origin records the same path
+        // anyway.
+        GameObject spineObject = new("RIFTIX_BfgSpine");
+        spineObject.transform.SetParent(ball.transform, false);
+
+        TrailRenderer spine = spineObject.AddComponent<TrailRenderer>();
+        spine.time                 = 0.28f;
+        spine.minVertexDistance    = 0.02f;
+        spine.widthCurve           = AnimationCurve.EaseInOut(0f, 0.14f, 1f, 0.01f);
+        spine.shadowCastingMode    = UnityEngine.Rendering.ShadowCastingMode.Off;
+        spine.receiveShadows       = false;
+
+        Material spineMaterial = FinaleOpaqueMaterial(new Color(0.9f, 1f, 0.7f));
+
+        if (spineMaterial != null)
+            SetFxMaterial(spine, spineMaterial);
+
+        Gradient spineGradient = new();
+        spineGradient.SetKeys(
+                new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                new[] { new GradientAlphaKey(0.9f, 0f), new GradientAlphaKey(0f, 1f) });
+        spine.colorGradient = spineGradient;
 
         ball.transform.position = muzzle + dir * 0.15f;
 
@@ -9928,7 +10037,35 @@ public abstract class ConsoleAssetPages
                 Dir       = dir,
                 Remaining = BfgReach,
                 Born      = Time.time,
+                Core      = core != null ? core.transform : null,
+                Shell     = shell != null ? shell.transform : null,
+                MoteA     = moteA,
+                MoteB     = moteB,
+                Glow      = glow,
         });
+    }
+
+    // One orbiting mote: a small bright bead parented to the ball at
+    // the given radius, spun around a tilted plane by BfgFlyBalls.
+    private static Transform BfgMakeMote(Transform parent, float radius, float size)
+    {
+        GameObject mote = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Object.Destroy(mote.GetComponent<Collider>());
+        mote.transform.SetParent(parent, false);
+        mote.transform.localScale = Vector3.one * size;
+
+        Renderer renderer = mote.GetComponent<Renderer>();
+
+        if (renderer != null)
+        {
+            SetFxMaterial(renderer, FinaleOpaqueMaterial(new Color(0.95f, 1f, 0.7f)));
+        }
+
+        // Radius baked into the local position: the fly loop only
+        // rotates it, so the orbit never drifts.
+        mote.transform.localPosition = new Vector3(radius, 0f, 0f);
+
+        return mote.transform;
     }
 
     // Advance every ball: the room's own geometry eats it first (a ray
@@ -10007,6 +10144,45 @@ public abstract class ConsoleAssetPages
             ball.Remaining -= step;
             ball.Visual.transform.position += ball.Dir * step;
 
+            // The ball boils as it flies: the shells breathe against
+            // each other, the motes orbit on their tilted planes and
+            // the glow flickers like an arc. All null-guarded - a
+            // layer whose material failed to build is simply skipped.
+            float age = Time.time - ball.Born;
+
+            if (ball.Core != null)
+            {
+                float pulse = 1f + 0.18f * Mathf.Sin(age * 22f);
+                ball.Core.localScale = Vector3.one * (BfgBallCoreSize * pulse);
+            }
+
+            if (ball.Shell != null)
+            {
+                float breathe = 1f + 0.10f * Mathf.Sin(age * 22f + 1.6f);
+                ball.Shell.localScale = Vector3.one * (BfgBallShellSize * breathe);
+                ball.Shell.Rotate(0f, 60f * Time.deltaTime, 0f);
+            }
+
+            // The motes orbit by swinging their own local offset round
+            // the ball - rotating the mote itself would only spin it
+            // in place, since a child's position comes from the
+            // parent, not from its own rotation.
+            if (ball.MoteA != null)
+            {
+                ball.MoteA.localPosition =
+                        Quaternion.Euler(0f, 420f * Time.deltaTime, 0f) * ball.MoteA.localPosition;
+            }
+
+            if (ball.MoteB != null)
+            {
+                ball.MoteB.localPosition =
+                        Quaternion.Euler(260f * Time.deltaTime, 130f * Time.deltaTime, 0f) *
+                        ball.MoteB.localPosition;
+            }
+
+            if (ball.Glow != null)
+                ball.Glow.intensity = 3.4f + 0.9f * Mathf.Sin(age * 26f);
+
             if (ball.Remaining > 0f && Time.time - ball.Born < BfgBallLife)
                 continue;
 
@@ -10019,14 +10195,20 @@ public abstract class ConsoleAssetPages
         }
     }
 
-    // The detonation: green light spike, expanding shock sphere, a
-    // burst of sparks - then the BFG's own trick, a zap beam out to
-    // every demon inside the blast. Each beam spends its point where
-    // it lands: one for the caught, all three for the one the ball hit
-    // dead on, and every victim is shoved back along its own beam.
+    // The detonation: a wider light spike, a plasma burst of fast
+    // shards plus a hanging glow cloud, then the three-ring shock -
+    // inner snap, main swell, lingering echo - and a bigger spark
+    // hail. Then the BFG's own trick, a zap beam out to every demon
+    // inside the blast. Each beam spends its point where it lands:
+    // one for the caught, all three for the one the ball hit dead on,
+    // and every victim is shoved back along its own beam.
     private static void BfgDetonate(Vector3 pos, int directId, Vector3 shotDir)
     {
-        SsgFlashAt(pos, 12f, 16f, 0.14f, new Color(0.35f, 1f, 0.4f));
+        // A wider, brighter spike than the muzzle's: this is the
+        // moment the whole room should turn green.
+        SsgFlashAt(pos, 16f, 22f, 0.18f, new Color(0.35f, 1f, 0.4f));
+
+        BfgBlastBurst(pos);
 
         CoroutineManager.Instance.StartCoroutine(BfgShockwave(pos));
         BfgSparks(pos);
@@ -10077,6 +10259,117 @@ public abstract class ConsoleAssetPages
         }
     }
 
+    // The plasma burst at the blast's heart: a fast shell of green
+    // shards blowing outward and a slower cloud of glow hanging where
+    // the ball was, so the detonation has both a punch and an
+    // after-image. Materials go through SetFxMaterial, so the cleaner
+    // frees them with the burst object.
+    private static void BfgBlastBurst(Vector3 pos)
+    {
+        BfgParticleCloud(pos, 90, new Color(0.55f, 1f, 0.5f, 0.95f),
+                new ParticleSystem.MinMaxCurve(7f, 16f),
+                new ParticleSystem.MinMaxCurve(0.05f, 0.16f), 0.55f, 1.6f, false);
+
+        BfgParticleCloud(pos, 46, new Color(0.4f, 1f, 0.45f, 0.5f),
+                new ParticleSystem.MinMaxCurve(0.6f, 2.4f),
+                new ParticleSystem.MinMaxCurve(0.30f, 0.85f), 1.5f, -0.15f, true);
+    }
+
+    // One cloud: a world-space burst of billboards with drag and a
+    // colour-over-life fade, self-destroying after its lifetime.
+    private static void BfgParticleCloud(Vector3 pos, int count, Color colour,
+            ParticleSystem.MinMaxCurve speed, ParticleSystem.MinMaxCurve size,
+            float lifetime, float gravity, bool drag)
+    {
+        GameObject cloud = new("RIFTIX_BfgCloud");
+        cloud.transform.position = pos;
+
+        ParticleSystem particles = cloud.AddComponent<ParticleSystem>();
+
+        ParticleSystem.MainModule main = particles.main;
+        main.loop            = false;
+        main.playOnAwake     = true;
+        main.duration        = 0.5f;
+        main.startLifetime   = new ParticleSystem.MinMaxCurve(lifetime * 0.45f, lifetime);
+        main.startSpeed      = speed;
+        main.startSize       = size;
+        main.startColor      = colour;
+        main.gravityModifier = gravity;
+        main.maxParticles    = count;
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+
+        ParticleSystem.EmissionModule emission = particles.emission;
+        emission.rateOverTime = 0f;
+        emission.SetBursts([new ParticleSystem.Burst(0f, (short)count)]);
+
+        ParticleSystem.ShapeModule shape = particles.shape;
+        shape.shapeType       = ParticleSystemShapeType.Sphere;
+        shape.radius          = 0.35f;
+        shape.radiusThickness = 1f;
+
+        if (drag)
+        {
+            // Drag through the limit module (this Unity reference has
+            // no VelocityOverLifetime.drag): cap the speed and let the
+            // dampen factor bleed it off, so the cloud hangs instead
+            // of spraying straight through the wall.
+            ParticleSystem.LimitVelocityOverLifetimeModule slow = particles.limitVelocityOverLifetime;
+            slow.enabled = true;
+            slow.space   = ParticleSystemSimulationSpace.World;
+            slow.limit   = new ParticleSystem.MinMaxCurve(1f);
+            slow.dampen  = 0.5f;
+        }
+
+        ParticleSystem.ColorOverLifetimeModule colorOverLife = particles.colorOverLifetime;
+        colorOverLife.enabled = true;
+
+        Gradient gradient = new();
+        gradient.SetKeys(
+                new[]
+                {
+                        new GradientColorKey(Color.white, 0f),
+                        new GradientColorKey(colour, 0.35f),
+                        new GradientColorKey(new Color(colour.r, colour.g, colour.b, 0f), 1f),
+                },
+                new[]
+                {
+                        new GradientAlphaKey(colour.a, 0f),
+                        new GradientAlphaKey(colour.a * 0.7f, 0.45f),
+                        new GradientAlphaKey(0f, 1f),
+                });
+        colorOverLife.color = new ParticleSystem.MinMaxGradient(gradient);
+
+        ParticleSystemRenderer renderer = cloud.GetComponent<ParticleSystemRenderer>();
+
+        Shader shader =
+                Shader.Find("Universal Render Pipeline/Particles/Unlit")
+                ?? Shader.Find("Universal Render Pipeline/Particles/Lit")
+                ?? Shader.Find("Particles/Standard Unlit")
+                ?? Shader.Find("Legacy Shaders/Particles/Alpha Blended")
+                ?? Shader.Find("Sprites/Default");
+
+        if (shader != null)
+        {
+            Material material = new(shader);
+            material.mainTexture = GetSteamParticleTexture();
+            SetFxMaterial(renderer, material);
+        }
+
+        renderer.renderMode = ParticleSystemRenderMode.Billboard;
+
+        // Dead entries from earlier bursts are swept out here, so the
+        // list stays proportional to what is actually in the air.
+        for (int i = bfgClouds.Count - 1; i >= 0; i--)
+        {
+            if (bfgClouds[i] == null)
+                bfgClouds.RemoveAt(i);
+        }
+
+        bfgClouds.Add(cloud);
+
+        Object.Destroy(cloud, lifetime + 1f);
+    }
+
     // One zap beam: a green sliver stretched from the blast to the
     // demon, standing for a fifth of a second so the room sees the
     // beam land before the point is spent on arrival.
@@ -10094,24 +10387,73 @@ public abstract class ConsoleAssetPages
 
         if (length > 0.05f)
         {
-            beam = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            Object.Destroy(beam.GetComponent<Collider>());
-            beam.name = "RIFTIX_BfgZap";
+            // Two nested slivers: a wide soft sheath that lights the
+            // air and a thin white-hot core down its middle, both
+            // rebuilt each frame of the flicker so the beam crackles
+            // instead of sitting there like a stick.
+            beam = new GameObject("RIFTIX_BfgZap");
+
+            GameObject glow = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.Destroy(glow.GetComponent<Collider>());
+            glow.transform.SetParent(beam.transform, false);
+
+            Renderer glowRenderer = glow.GetComponent<Renderer>();
+
+            if (glowRenderer != null)
+            {
+                Material material = FinaleTransparentMaterial(new Color(0.4f, 1f, 0.45f, 0.5f));
+
+                if (material != null)
+                    SetFxMaterial(glowRenderer, material);
+                else
+                    Object.Destroy(glow);
+            }
+
+            GameObject core = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.Destroy(core.GetComponent<Collider>());
+            core.transform.SetParent(beam.transform, false);
+
+            Renderer coreRenderer = core.GetComponent<Renderer>();
+
+            if (coreRenderer != null)
+            {
+                SetFxMaterial(coreRenderer, FinaleOpaqueMaterial(new Color(0.92f, 1f, 0.75f)));
+            }
 
             beam.transform.position   = from + span * 0.5f;
             beam.transform.rotation   = Quaternion.LookRotation(span / length);
-            beam.transform.localScale = new Vector3(0.05f, 0.05f, length);
-
-            Renderer renderer = beam.GetComponent<Renderer>();
-
-            if (renderer != null)
-            {
-                SetFxMaterial(renderer, FinaleOpaqueMaterial(new Color(0.5f, 1f, 0.45f)));
-            }
 
             bfgBeams.Add(beam);
 
-            yield return new WaitForSeconds(0.14f);
+            float life = BfgBeamLife;
+            float born = Time.time;
+
+            while (Time.time - born < life)
+            {
+                if (beam == null)
+                    break;
+
+                // Flicker: the widths jitter and the whole beam
+                // shrinks slightly as it burns down, so it reads as
+                // current in the air rather than a rigid bar.
+                float k        = (Time.time - born) / life;
+                float crackle  = 0.75f + 0.45f * Mathf.PerlinNoise(Time.time * 40f, id * 7.3f);
+                float width    = Mathf.Lerp(1f, 0.35f, k) * crackle;
+
+                if (glow != null)
+                {
+                    glow.transform.localScale =
+                            new Vector3(BfgBeamGlowWidth * width, BfgBeamGlowWidth * width, length);
+                }
+
+                if (core != null)
+                {
+                    core.transform.localScale =
+                            new Vector3(BfgBeamCoreWidth * width, BfgBeamCoreWidth * width, length);
+                }
+
+                yield return null;
+            }
 
             bfgBeams.Remove(beam);
 
@@ -10127,87 +10469,179 @@ public abstract class ConsoleAssetPages
         BfgHurtDemon(id, damage, shove);
     }
 
-    // The shock sphere: a transparent green ball that swells out of
-    // the blast and thins away - the Doom blast's own shape.
+    // The shock: three rings for the price of one slot. An inner
+    // sphere snaps out fast and bright, the main shell swells after it
+    // the way it always did, and a wide low-alpha ring lingers last -
+    // the blast has a punch, a body and an echo instead of one
+    // expanding ball. All three are children of one root kept in the
+    // single bfgShock slot, so a second detonation still takes the
+    // older shock down whole.
     private static IEnumerator BfgShockwave(Vector3 pos)
     {
-        GameObject ring = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        Object.Destroy(ring.GetComponent<Collider>());
-        ring.name = "RIFTIX_BfgShock";
-        ring.transform.position = pos;
+        GameObject root = new GameObject("RIFTIX_BfgShock");
+        root.transform.position = pos;
 
-        Material material = FinaleTransparentMaterial(new Color(0.45f, 1f, 0.5f, 0.75f));
+        GameObject inner = BfgShockLayer(root.transform, 0.28f,
+                new Color(0.85f, 1f, 0.7f, 0.85f), out Material innerMat);
 
-        if (material != null)
-            SetFxMaterial(ring.GetComponent<Renderer>(), material);
-        else
+        GameObject main = BfgShockLayer(root.transform, 0.4f,
+                new Color(0.45f, 1f, 0.5f, 0.75f), out Material mainMat);
+
+        GameObject echo = BfgShockLayer(root.transform, 0.5f,
+                new Color(0.4f, 1f, 0.5f, 0.4f), out Material echoMat);
+
+        if (inner == null && main == null && echo == null)
         {
-            Object.Destroy(ring);
+            Object.Destroy(root);
             yield break;
         }
 
-        // One slot: a second detonation closer than the ring's own life
-        // would strand the older ring animating past a Remove or a room
-        // change - take the old one down first.
+        // One slot: a second detonation closer than the rings' own
+        // life would strand the older shock animating past a Remove or
+        // a room change - take the old one down first.
         if (bfgShock != null)
             UnityEngine.Object.Destroy(bfgShock);
 
-        bfgShock = ring;
+        bfgShock = root;
 
-        float duration = 0.35f;
+        float duration = BfgShockDuration;
         float elapsed  = 0f;
 
+        // Each layer: start scale, end scale, when it starts fading
+        // and how long its own fade takes. The inner is over quickly,
+        // the main carries the shape, the echo outlives them both.
         while (elapsed < duration)
         {
             yield return null;
 
-            if (ring == null)
+            if (root == null)
                 break;
 
             elapsed += Time.deltaTime;
 
-            float k    = Mathf.Clamp01(elapsed / duration);
-            float size = 0.4f + (BfgBlastRadius * 0.8f - 0.4f) * k;
-
-            ring.transform.localScale = Vector3.one * size;
-            material.color = new Color(0.45f, 1f, 0.5f, 0.75f * (1f - k));
+            BfgGrowShockLayer(inner, innerMat, 0.85f, elapsed, 0.40f, BfgBlastRadius * 0.55f, 0.10f, 0.22f);
+            BfgGrowShockLayer(main,  mainMat,  0.75f, elapsed, 0.40f, BfgBlastRadius * 0.85f, 0.14f, 0.31f);
+            BfgGrowShockLayer(echo,  echoMat,  0.40f, elapsed, 0.50f, BfgBlastRadius * 1.15f, 0.18f, 0.42f);
         }
 
-        if (ring != null)
-            Object.Destroy(ring);
+        if (root != null)
+            Object.Destroy(root);
 
-        if (bfgShock == ring)
+        if (bfgShock == root)
             bfgShock = null;
     }
 
-    // The spark burst: a dozen green slivers thrown out of the blast,
-    // flying with drag and shrinking to nothing.
+    // One ring of the shock: a collider-less sphere parented to the
+    // root and painted with a transparent material (all three rings
+    // fade by alpha, so an opaque shader would leave the inner one
+    // popping out at full blast), handed back with its material so
+    // the growth loop fades the exact instance SetFxMaterial tracked
+    // - reading renderer.material back would clone a second copy the
+    // cleaner never sees. Null material means the shader hunt came up
+    // empty; the caller skips that layer rather than failing the
+    // blast.
+    private static GameObject BfgShockLayer(Transform parent, float scale, Color colour,
+            out Material material)
+    {
+        material = null;
+
+        GameObject layer = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Object.Destroy(layer.GetComponent<Collider>());
+        layer.transform.SetParent(parent, false);
+        layer.transform.localScale = Vector3.one * scale;
+
+        Renderer renderer = layer.GetComponent<Renderer>();
+
+        if (renderer == null)
+        {
+            Object.Destroy(layer);
+            return null;
+        }
+
+        material = FinaleTransparentMaterial(colour);
+
+        if (material == null)
+        {
+            Object.Destroy(layer);
+            return null;
+        }
+
+        SetFxMaterial(renderer, material);
+        return layer;
+    }
+
+    // Advance one ring: swell from start to end over the given window,
+    // then thin its alpha away over its own fade. The fade is computed
+    // from the layer's ORIGINAL alpha each frame - multiplying the
+    // current one would compound and black the ring out early. A layer
+    // that failed to build reads null and is left alone.
+    private static void BfgGrowShockLayer(GameObject layer, Material material, float baseAlpha,
+            float elapsed, float from, float to, float growTime, float fadeAt)
+    {
+        if (layer == null)
+            return;
+
+        float grow = Mathf.Clamp01(elapsed / growTime);
+        float size = Mathf.Lerp(from, to, grow);
+
+        layer.transform.localScale = Vector3.one * size;
+
+        if (material == null)
+            return;
+
+        Color colour = material.color;
+        float fade  = Mathf.Clamp01((elapsed - fadeAt) / (BfgShockDuration - fadeAt));
+
+        material.color = new Color(colour.r, colour.g, colour.b, baseAlpha * (1f - fade));
+    }
+
+    // The spark burst: slivers and beads thrown out of the blast in
+    // two shades of green plus a few white-hot ones, flying with drag
+    // and shrinking to nothing. The white ones are the rare embers
+    // that read as heat rather than light.
     private static void BfgSparks(Vector3 pos)
     {
-        for (int i = 0; i < 12; i++)
+        for (int i = 0; i < BfgSparkCount; i++)
         {
-            GameObject spark = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            bool hot = i % 5 == 0;
+
+            GameObject spark = GameObject.CreatePrimitive(
+                    i % 3 == 0 ? PrimitiveType.Sphere : PrimitiveType.Cube);
             Object.Destroy(spark.GetComponent<Collider>());
             spark.name = "RIFTIX_BfgSpark";
 
             Vector3 dir = UnityEngine.Random.onUnitSphere;
 
-            spark.transform.position   = pos + dir * 0.2f;
-            spark.transform.rotation   = Quaternion.LookRotation(dir);
-            spark.transform.localScale = new Vector3(0.025f, 0.025f, 0.3f);
+            spark.transform.position = pos + dir * 0.2f;
+            spark.transform.rotation = Quaternion.LookRotation(dir);
+
+            float thick = hot ? 0.05f : 0.025f;
+            float reach = hot ? 0.14f : UnityEngine.Random.Range(0.22f, 0.4f);
+
+            Vector3 baseScale = i % 3 == 0
+                    ? Vector3.one * UnityEngine.Random.Range(0.03f, 0.06f)
+                    : new Vector3(thick, thick, reach);
+
+            spark.transform.localScale = baseScale;
 
             Renderer renderer = spark.GetComponent<Renderer>();
 
             if (renderer != null)
             {
-                SetFxMaterial(renderer, FinaleOpaqueMaterial(new Color(0.5f, 1f, 0.45f)));
+                Color colour = hot
+                        ? new Color(0.95f, 1f, 0.8f)
+                        : new Color(0.5f, 1f, 0.45f);
+
+                SetFxMaterial(renderer, FinaleOpaqueMaterial(colour));
             }
 
             bfgSparks.Add(new BfgSpark
             {
-                    Visual = spark,
-                    Vel    = dir * UnityEngine.Random.Range(6f, 11f),
-                    Until  = Time.time + UnityEngine.Random.Range(0.35f, 0.55f),
+                    Visual    = spark,
+                    Vel       = dir * UnityEngine.Random.Range(6f, hot ? 14f : 11f),
+                    Until     = Time.time + UnityEngine.Random.Range(0.35f, hot ? 0.7f : 0.55f),
+                    Born      = Time.time,
+                    BaseScale = baseScale,
             });
         }
     }
@@ -10232,10 +10666,16 @@ public abstract class ConsoleAssetPages
             spark.Visual.transform.position += spark.Vel * Time.deltaTime;
             spark.Vel *= 1f - 2.2f * Time.deltaTime;
 
-            float left  = spark.Until - Time.time;
-            float scale = Mathf.Clamp01(left / 0.55f) * 0.3f + 0.01f;
+            // Tumble as it flies, and shrink from the size it was
+            // born at - a bead stays a bead, a sliver stays a sliver.
+            spark.Visual.transform.Rotate(spark.Vel.normalized, 360f * Time.deltaTime,
+                    Space.World);
 
-            spark.Visual.transform.localScale = new Vector3(0.025f, 0.025f, scale);
+            float left   = spark.Until - spark.Born;
+            float remain = spark.Until - Time.time;
+            float shrink = Mathf.Clamp01(remain / Mathf.Max(left, 0.01f));
+
+            spark.Visual.transform.localScale = spark.BaseScale * (0.15f + 0.85f * shrink);
         }
     }
 
@@ -10295,6 +10735,16 @@ public abstract class ConsoleAssetPages
         }
 
         bfgBeams.Clear();
+
+        // The blast clouds mostly expire on their own, but one caught
+        // mid-burst by a switch-off goes down here with the rest.
+        foreach (GameObject cloud in bfgClouds)
+        {
+            if (cloud != null)
+                Object.Destroy(cloud);
+        }
+
+        bfgClouds.Clear();
 
         if (bfgShock != null)
             Object.Destroy(bfgShock);
