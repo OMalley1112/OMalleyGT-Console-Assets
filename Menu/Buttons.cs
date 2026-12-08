@@ -1201,7 +1201,7 @@ public abstract class Buttons
                     enableMethod  = ConsoleAssetPages.SpawnShield,
                     disableMethod = ConsoleAssetPages.RemoveShield,
                     displayText   = ConsoleAssetPages.ShieldDisplay,
-                    toolTip       = "DOOM - The Dark Ages saw shield riding on your back. Left grip pulls it off into the lock: the handle latches open and the shield welds to your controller with the green face pointing exactly where you point - let the grip go and it shoots that way (straight down, straight up, any angle), bounds off hard surfaces with spark bursts, boomerangs back and holsters itself on your back. While you hold it, the left trigger spins the blade rings and revs the real chainsaw (pressed into a wall, the spinning disc throws sparks).",
+                    toolTip       = "DOOM - The Dark Ages saw shield riding on your back. Left grip pulls it off into the lock: the handle latches open, your hand wraps the grip bar, and the green face points exactly where you point - let the grip go and it shoots that way (straight down, straight up, any angle), bounds off hard surfaces with spark bursts, boomerangs back and holsters itself on your back. While you hold it, the left trigger spins the blade rings and revs the real chainsaw (pressed into a wall, the spinning disc crackles sparks out of its middle).",
             },
 
             new()

@@ -10052,13 +10052,6 @@ public abstract class ConsoleAssetPages
     // the other way, down and back off the plate.
     private const float ShieldHandleOpenDeg = 30f;
 
-    // How far the shield rides up the hand while gripped: the
-    // wrapper's origin is the middle of the grip bar, so parking it
-    // at the palm drops the plate's weight under the hand. Lifted by
-    // this much the hand meets the plate's low edge - the game's
-    // carry. One number: raise it if the shield should climb higher.
-    private const float ShieldHandRaise = 0.2f;
-
     // How long a pose blend runs: grip pulls it out of the back into
     // the hand, the catch drops it back onto the back - both ease in
     // rather than teleporting. The latch snapping shut rides on the
@@ -10354,16 +10347,18 @@ public abstract class ConsoleAssetPages
     }
 
     // The lock-in: while the grip is held the shield is welded to
-    // the controller - the pose is written here every frame. The
-    // rotation is the RAW controller pose (GorillaTagger's left
-    // hand transform straight off XR tracking, no hand-model
-    // offset): that is the laser-pointer direction - point the
-    // controller at the floor, the green face points at the floor,
-    // release and it throws straight down; up, side to side, the
-    // other side, any angle there is. The first ShieldGrabBlendSec
-    // eases out of the back mount into this one - the shield coming
-    // off your back into the lock - and the room hears the pose
-    // twenty times a second while you wave it.
+    // the controller - the pose is written here every frame, the
+    // wrapper's origin (the middle of the grip bar) parked ON the
+    // hand so your palm wraps the handle like the game. The rotation
+    // is the menu's corrected hand aim - the tracker's pose times the
+    // game's own handRotOffset, the same TrueLeftHand the platforms
+    // point with: raw tracker forward is a different convention and
+    // made every throw sail UP. The green face rides that aim, so
+    // point the shield at the floor, release, and it goes straight
+    // down; up, side to side, any angle there is. The first
+    // ShieldGrabBlendSec eases out of the back mount into this one -
+    // the shield coming off your back into the lock - and the room
+    // hears the pose twenty times a second while you wave it.
     private static void ShieldGrabPose(int assetId)
     {
         if (!Alive(assetId))
@@ -10388,11 +10383,13 @@ public abstract class ConsoleAssetPages
             Transform tracked = GorillaTagger.Instance != null
                     ? GorillaTagger.Instance.leftHandTransform : null;
 
-            // The rig's own hand bone is the fallback: it tracks the
-            // same device, so a missing tagger degrades to a slightly
-            // different convention instead of freezing the pose.
+            // The game's own offset converts the raw tracker pose into
+            // where the hand actually points; without it the forward
+            // is a different convention and the throw sails up. The
+            // rig's hand bone is the fallback if the offset source is
+            // missing, so the pose degrades instead of freezing.
             handRot = tracked != null
-                    ? tracked.rotation
+                    ? tracked.rotation * GTPlayer.Instance.LeftHand.handRotOffset
                     : localRig.leftHandTransform.rotation;
         }
         catch
@@ -10400,12 +10397,10 @@ public abstract class ConsoleAssetPages
             handRot = localRig.leftHandTransform.rotation;
         }
 
-        // Weld: the face on the hand's own forward, the plate lifted
-        // off the palm along its own up. The position source is the
-        // same node the carry parks on, so grabbing shifts only the
-        // aim, never where the shield sits.
-        Vector3    worldPos = localRig.leftHandTransform.parent.position +
-                              handRot * (Vector3.up * ShieldHandRaise);
+        // Hand ON the handle: the wrapper's origin is the middle of
+        // the grip bar, so the hand node parks exactly there - no
+        // lift, the palm wraps the bar itself.
+        Vector3    worldPos = localRig.leftHandTransform.parent.position;
         Quaternion worldRot = handRot;
 
         float k = Mathf.Clamp01((Time.time - shieldGrabBlendStart) / ShieldGrabBlendSec);
@@ -10675,11 +10670,13 @@ public abstract class ConsoleAssetPages
         }
     }
 
-    // Where the controller is pointing the instant the grip lets go,
-    // read fresh off the tracker (not the shield's pose): a quick tap
-    // throws where you aimed, not where the plate was facing a frame
-    // ago. Falls back to the rig's hand bone, then the head, then
-    // nothing - ShieldThrow turns a zero vector into the face normal.
+    // Where the hand points the instant the grip lets go, read fresh
+    // (not the shield's stored pose): the tracker pose times the
+    // game's handRotOffset - the same TrueLeftHand the grab pose
+    // rides, so the throw leaves exactly along the green face. Raw
+    // tracker forward is a different convention and sailed UP; the
+    // rig hand bone and the head follow as fallbacks, and a zero
+    // vector lets ShieldThrow fall back to the face normal.
     private static Vector3 FreshThrowDir()
     {
         try
@@ -10688,7 +10685,7 @@ public abstract class ConsoleAssetPages
                     ? GorillaTagger.Instance.leftHandTransform : null;
 
             if (tracked != null)
-                return tracked.forward;
+                return tracked.rotation * GTPlayer.Instance.LeftHand.handRotOffset * Vector3.forward;
         }
         catch { }
 
@@ -10836,9 +10833,13 @@ public abstract class ConsoleAssetPages
         Transform t = GTConsole.ConsoleAssets[assetId].AssetObject.transform;
 
         // Disc centre from the prefab bounds: origin + up * 0.069,
-        // face normal = the wrapper's +Z. The face itself sits 0.073
-        // further on, so a quarter metre of reach means sparks from
-        // contact to light proximity.
+        // face normal = the wrapper's +Z. The forward ray is only the
+        // PROXIMITY test - is the saw grinding on something within a
+        // quarter metre - and the burst itself spends at the MIDDLE
+        // of the disc, not at the point where the saw touches the
+        // ground: sparks crack out of the blade's hub, which is what
+        // the game shows, instead of hiding under the plate against
+        // the floor.
         Vector3 origin = t.position + t.up * 0.069f;
 
         if (!Physics.Raycast(origin, t.forward, out RaycastHit hit, 0.25f,
@@ -10846,7 +10847,7 @@ public abstract class ConsoleAssetPages
             return;
 
         shieldNextWallSpark = Time.time + 0.13f;
-        ShieldSparkBurst(hit.point, hit.normal);
+        ShieldSparkBurst(origin, hit.normal);
     }
 
     private static Transform FindShieldHandle(int assetId) =>
