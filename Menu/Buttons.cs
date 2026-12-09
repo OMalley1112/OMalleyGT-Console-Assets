@@ -1269,6 +1269,15 @@ public abstract class Buttons
 
             new()
             {
+                    buttonText    = "Skinwalker",
+                    enableMethod  = ConsoleAssetPages.SpawnSkinwalker,
+                    disableMethod = ConsoleAssetPages.RemoveSkinwalker,
+                    displayText   = ConsoleAssetPages.SkinwalkerDisplay,
+                    toolTip       = "The Smiley spawns nine metres behind you. It freezes when you look at it, creeps when you look away, whispers, and once it reaches you unseen it snaps to your back and copies your rig - head turns and hands rise with yours. Three hit points.",
+            },
+
+            new()
+            {
                     buttonText    = "Demon Domain",
                     enableMethod  = ConsoleAssetPages.SpawnDomain,
                     disableMethod = ConsoleAssetPages.RemoveDomain,

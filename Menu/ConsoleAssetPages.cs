@@ -4386,6 +4386,417 @@ public abstract class ConsoleAssetPages
     }
 
     // ---------------------------------------------------------------------
+    // Skinwalker: bundles/skinwalker - the rigged Smiley spawns nine
+    // metres BEHIND you and stalks. It freezes dead the instant you look
+    // at it and creeps the moment you look away, whispering TTS lines
+    // from its baked Voice source. When it reaches you unseen it snaps
+    // to your back and becomes you: your head turns, its head turns;
+    // your hands rise, its arms reach for where your hands are - the
+    // legs keep walking the bundle's cycle the whole time. The bundle
+    // owns the motion (idle -> stalk -> creep baked into its
+    // AnimatorController); this coroutine owns where it stands, when it
+    // freezes and what it says.
+    // ---------------------------------------------------------------------
+
+    private const string SkinwalkerBundle = "skinwalker";
+    private const string SkinwalkerAsset  = "Skinwalker";
+    private const float  SkinwalkerScale  = 0.05281f;   // baked by the builder: 35.975 units -> 1.9 m
+    private const float  SkinwalkerYaw    = 0f;         // + offset if the face does not point down +Z
+    private const float  SkinwalkerSpawnDistance = 9f;
+    private const string SkinwalkerVoice  = "Voice";
+
+    private static readonly string[] SkinwalkerLines =
+    {
+        "sw_turnaround", "sw_dontlook", "sw_seeme", "sw_almost", "sw_iamyou",
+    };
+
+    private static int  skinwalkerAssetId = -1;
+    private static int  skinwalkerEpoch;
+    private static bool skinwalkerMimic;
+
+    public static string SkinwalkerDisplay()
+    {
+        ButtonInfo button = Buttons.GetIndex("Skinwalker");
+
+        string hp = Alive(skinwalkerAssetId) && demonHp.TryGetValue(skinwalkerAssetId, out int points)
+                            ? $" <color=yellow>{points}/{SsgMaxHp} HP</color>"
+                            : "";
+
+        string phase = skinwalkerAssetId == -1 ? ""
+                     : skinwalkerMimic ? " <color=orange>MIMIC</color>"
+                     : " <color=red>STALKING</color>";
+
+        return
+                $"Skinwalker: {(button != null && button.enabled
+                                  ? "<color=green>ON</color>"
+                                  : "<color=red>OFF</color>")}{phase}{hp}";
+    }
+
+    public static void SpawnSkinwalker()
+    {
+        if (!CanSpawn(out string reason))
+        {
+            SetSwitchOff("Skinwalker");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification(reason);
+
+            return;
+        }
+
+        VRRig     localRig = VRRig.LocalRig;
+        Transform head     = localRig != null && localRig.head != null && localRig.head.rigTarget != null
+                                 ? localRig.head.rigTarget.transform
+                                 : null;
+
+        if (head == null)
+        {
+            SetSwitchOff("Skinwalker");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification("Could not find your head - try again inside a room.");
+
+            return;
+        }
+
+        Vector3 forward = head.forward;
+        forward.y = 0f;
+
+        if (forward.sqrMagnitude < 0.0001f)
+            forward = Vector3.forward;
+
+        forward.Normalize();
+
+        // Nine metres BEHIND you: you will hear it long before you
+        // ever see it.
+        Vector3 behind   = head.position - forward * SkinwalkerSpawnDistance;
+        Vector3 position = behind;
+
+        if (Physics.Raycast(behind, Vector3.down, out RaycastHit hit, 20f))
+            position.y = hit.point.y;
+        else
+            position.y = head.position.y - 2f;
+
+        Vector3 toPlayer = head.position - position;
+        toPlayer.y = 0f;
+
+        if (toPlayer.sqrMagnitude < 0.0001f)
+            toPlayer = forward;
+
+        toPlayer.Normalize();
+
+        Quaternion rotation = Quaternion.LookRotation(toPlayer) * Quaternion.Euler(0f, SkinwalkerYaw, 0f);
+
+        skinwalkerAssetId = GTConsole.GetFreeAssetID();
+        skinwalkerMimic   = false;
+
+        // Spawn first; every command after it waits for the asset to
+        // exist (Console gives each one up to ten seconds).
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, SkinwalkerBundle, SkinwalkerAsset, skinwalkerAssetId);
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, skinwalkerAssetId);
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, skinwalkerAssetId, position);
+        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, skinwalkerAssetId, rotation);
+        GTConsole.ExecuteCommand("asset-setscale", ReceiverGroup.All, skinwalkerAssetId, Vector3.one * SkinwalkerScale);
+
+        // Three hit points for the shotgun to spend.
+        StampDemon(skinwalkerAssetId, SkinwalkerScale);
+
+        CoroutineManager.Instance.StartCoroutine(SkinwalkerRoutine(++skinwalkerEpoch, skinwalkerAssetId));
+
+        NotifiLib.SendNotification("Something spawned behind you.");
+    }
+
+    public static void RemoveSkinwalker()
+    {
+        skinwalkerEpoch++;          // the stalker coroutine checks this
+        skinwalkerMimic = false;
+
+        DestroyAsset(skinwalkerAssetId);
+
+        demonHp.Remove(skinwalkerAssetId);
+        demonBaseScale.Remove(skinwalkerAssetId);
+        skinwalkerAssetId = -1;
+    }
+
+    // The stalk: freeze when seen, creep when unseen, whisper in the
+    // gaps, and at arm's reach from behind - become the player. Runs on
+    // the owner; positions ride asset-setposition to Everyone else on a
+    // quarter-second cadence (the same pattern the rising picture uses).
+    private static IEnumerator SkinwalkerRoutine(int epoch, int id)
+    {
+        float nextVoice = Time.time + Random.Range(5f, 9f);
+        float nextSync  = 0f;
+        bool  frozen    = false;
+        bool  mimic     = false;
+
+        Animator animator = null;
+
+        // Filled the moment it snaps to your back.
+        Transform headBone = null;
+        Transform armRootL = null, armMidL = null, armEndL = null;
+        Transform armRootR = null, armMidR = null, armEndR = null;
+        Quaternion root0        = Quaternion.identity;
+        Quaternion headRel0     = Quaternion.identity;
+        Quaternion headPlayRel0 = Quaternion.identity;
+        Quaternion armRoot0L = Quaternion.identity, armMid0L = Quaternion.identity;
+        Quaternion armRoot0R = Quaternion.identity, armMid0R = Quaternion.identity;
+        Vector3 armDir0L = Vector3.zero, armPlane0L = Vector3.zero;
+        Vector3 armDir0R = Vector3.zero, armPlane0R = Vector3.zero;
+        float armL1L = 0.1f, armL2L = 0.1f, armL1R = 0.1f, armL2R = 0.1f;
+
+        while (epoch == skinwalkerEpoch && id == skinwalkerAssetId)
+        {
+            // The mimic has to land after the Animator has run this
+            // frame - it owns the legs, we overwrite the arms and head
+            // on top. The stalk only needs the regular Update beat.
+            if (mimic)
+                yield return new WaitForEndOfFrame();
+            else
+                yield return null;
+
+            if (!Alive(id))
+                yield break;   // killed or despawned; the kill path flips the switch
+
+            Transform asset    = GTConsole.ConsoleAssets[id].AssetObject.transform;
+            VRRig     localRig = VRRig.LocalRig;
+            Transform head     = localRig != null && localRig.head != null && localRig.head.rigTarget != null
+                                     ? localRig.head.rigTarget.transform
+                                     : null;
+
+            if (head == null)
+                continue;
+
+            if (animator == null)
+                animator = asset.GetComponentInChildren<Animator>(true);
+
+            Vector3 headPos = head.position;
+            Vector3 pFwd    = head.forward;
+            pFwd.y = 0f;
+
+            if (pFwd.sqrMagnitude < 0.0001f)
+                pFwd = Vector3.forward;
+
+            pFwd.Normalize();
+
+            Vector3 toPlayer = headPos - asset.position;
+            toPlayer.y = 0f;
+            float dist = toPlayer.magnitude;
+
+            if (!mimic)
+            {
+                // ------------------------- STALK -------------------------
+                Vector3 dirToAsset = dist > 0.0001f ? -toPlayer / dist : pFwd;
+                bool seen = Vector3.Dot(pFwd, dirToAsset) > 0.62f && dist < 14f;
+
+                if (seen)
+                {
+                    if (!frozen)
+                    {
+                        frozen = true;
+                        if (animator != null)
+                            animator.speed = 0f;   // it stops dead the moment you look
+                    }
+                }
+                else
+                {
+                    if (frozen)
+                    {
+                        frozen = false;
+                        if (animator != null)
+                            animator.speed = 1f;
+                    }
+
+                    // Creep in - slower as it closes.
+                    float speed = dist > 6f ? 1.15f : 0.7f;
+
+                    if (dist > 0.01f)
+                    {
+                        Vector3 next = asset.position + (toPlayer / dist) * speed * Time.deltaTime;
+
+                        if (Physics.Raycast(new Vector3(next.x, headPos.y + 1f, next.z),
+                                            Vector3.down, out RaycastHit ground, 6f))
+                            next.y = ground.point.y;
+
+                        asset.position = next;
+                    }
+
+                    Quaternion want = Quaternion.LookRotation(dist > 0.0001f ? toPlayer / dist : pFwd)
+                                      * Quaternion.Euler(0f, SkinwalkerYaw, 0f);
+                    asset.rotation = Quaternion.Slerp(asset.rotation, want, 9f * Time.deltaTime);
+                }
+
+                // Behind you and unseen at arm's reach: snap to your
+                // back and start wearing your rig.
+                if (!seen && dist < 2.2f)
+                {
+                    mimic = true;
+                    skinwalkerMimic = true;
+                    frozen = false;
+
+                    if (animator != null)
+                        animator.speed = 1f;
+
+                    root0 = asset.rotation;
+
+                    headBone = asset.Find("Armature/Bone");
+                    armRootL = asset.Find("Armature/Bone.002");
+                    armMidL  = asset.Find("Armature/Bone.003");
+                    armEndL  = asset.Find("Armature/Bone.004");
+                    armRootR = asset.Find("Armature/Bone.005");
+                    armMidR  = asset.Find("Armature/Bone.006");
+                    armEndR  = asset.Find("Armature/Bone.007");
+
+                    if (headBone != null && armRootL != null && armRootR != null &&
+                        armMidL != null && armEndL != null && armMidR != null && armEndR != null)
+                    {
+                        headRel0     = Quaternion.Inverse(root0) * headBone.rotation;
+                        headPlayRel0 = Quaternion.Inverse(localRig.transform.rotation) * head.rotation;
+
+                        armRoot0L = Quaternion.Inverse(root0) * armRootL.rotation;
+                        armMid0L  = Quaternion.Inverse(root0) * armMidL.rotation;
+                        armDir0L  = Quaternion.Inverse(root0) * (armMidL.position - armRootL.position).normalized;
+                        armPlane0L = Quaternion.Inverse(root0) *
+                                     Vector3.Cross(armMidL.position - armRootL.position,
+                                                   armEndL.position - armMidL.position).normalized;
+                        armL1L = Vector3.Distance(armRootL.position, armMidL.position);
+                        armL2L = Vector3.Distance(armMidL.position, armEndL.position);
+
+                        armRoot0R = Quaternion.Inverse(root0) * armRootR.rotation;
+                        armMid0R  = Quaternion.Inverse(root0) * armMidR.rotation;
+                        armDir0R  = Quaternion.Inverse(root0) * (armMidR.position - armRootR.position).normalized;
+                        armPlane0R = Quaternion.Inverse(root0) *
+                                     Vector3.Cross(armMidR.position - armRootR.position,
+                                                   armEndR.position - armMidR.position).normalized;
+                        armL1R = Vector3.Distance(armRootR.position, armMidR.position);
+                        armL2R = Vector3.Distance(armMidR.position, armEndR.position);
+                    }
+                    else
+                    {
+                        headBone = null;   // no rig to copy - it just keeps stalking
+                        armRootL = armRootR = null;
+                        mimic = false;
+                        skinwalkerMimic = false;
+                    }
+
+                    GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, id, SkinwalkerVoice, "sw_found");
+                    nextVoice = Time.time + Random.Range(6f, 11f);
+                }
+            }
+            else
+            {
+                // ------------------------- MIMIC -------------------------
+                // Stand at your back, feet on the floor, facing the way
+                // you face.
+                Vector3 stand = headPos - pFwd * 0.55f;
+                float feetY;
+
+                if (Physics.Raycast(new Vector3(stand.x, headPos.y + 1f, stand.z),
+                                    Vector3.down, out RaycastHit ground, 6f))
+                    feetY = ground.point.y;
+                else
+                    feetY = headPos.y - 1.15f;
+
+                float follow = 1f - Mathf.Exp(-14f * Time.deltaTime);
+                asset.position = Vector3.Lerp(asset.position, new Vector3(stand.x, feetY, stand.z), follow);
+                asset.rotation = Quaternion.Slerp(asset.rotation,
+                        Quaternion.LookRotation(pFwd) * Quaternion.Euler(0f, SkinwalkerYaw, 0f),
+                        1f - Mathf.Exp(-12f * Time.deltaTime));
+
+                // Your head turns, its head turns: same body-relative
+                // motion, replayed on its neck.
+                if (headBone != null)
+                {
+                    Quaternion playerHeadRel = Quaternion.Inverse(localRig.transform.rotation) * head.rotation;
+                    headBone.rotation = asset.rotation * headRel0 *
+                                        Quaternion.Inverse(headPlayRel0) * playerHeadRel;
+                }
+
+                // Your hands rise, its arms reach for where your hands
+                // are - two-bone IK against your tracked hands.
+                Vector3 handOffset = -pFwd * 0.55f;
+
+                if (armRootL != null && localRig.leftHand != null && localRig.leftHand.rigTarget != null)
+                {
+                    SkinwalkerArmIK(asset.rotation, armRootL, armMidL, armEndL,
+                            localRig.leftHand.rigTarget.transform.position + handOffset,
+                            armRoot0L, armMid0L, armDir0L, armPlane0L, armL1L, armL2L);
+                }
+
+                if (armRootR != null && localRig.rightHand != null && localRig.rightHand.rigTarget != null)
+                {
+                    SkinwalkerArmIK(asset.rotation, armRootR, armMidR, armEndR,
+                            localRig.rightHand.rigTarget.transform.position + handOffset,
+                            armRoot0R, armMid0R, armDir0R, armPlane0R, armL1R, armL2R);
+                }
+            }
+
+            // Whisper in the gaps.
+            if (Time.time >= nextVoice && !SkinwalkerVoiceBusy(asset))
+            {
+                string line = SkinwalkerLines[Random.Range(0, SkinwalkerLines.Length)];
+                GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, id, SkinwalkerVoice, line);
+                nextVoice = Time.time + (mimic ? Random.Range(6f, 11f) : Random.Range(9f, 17f));
+            }
+
+            // Everyone else watches the same walk on a quarter-second
+            // cadence - the pattern the rising picture already uses.
+            if (Time.time >= nextSync)
+            {
+                nextSync = Time.time + 0.25f;
+                GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.Others, id, asset.position);
+                GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.Others, id, asset.rotation);
+            }
+        }
+    }
+
+    // Two-bone reach: swing the arm root's rest direction onto the line
+    // to the target, then bend the elbow by the law-of-cosines angle
+    // around the axis that matches the rest bend plane - so the elbow
+    // points the way it always did, whatever the pose was at capture.
+    private static void SkinwalkerArmIK(Quaternion rootRot, Transform root, Transform mid, Transform end,
+                                        Vector3 target, Quaternion rootRest, Quaternion midRest,
+                                        Vector3 dirRest, Vector3 planeRest, float l1, float l2)
+    {
+        Vector3 origin  = root.position;
+        Vector3 toT     = target - origin;
+        float   reach   = toT.magnitude;
+
+        if (reach < 0.0001f || l1 < 0.0001f || l2 < 0.0001f)
+            return;
+
+        Vector3 v = toT / reach;
+        reach = Mathf.Clamp(reach, Mathf.Abs(l1 - l2) + 0.01f, l1 + l2 - 0.01f);
+
+        float cosAlpha = Mathf.Clamp((l1 * l1 + reach * reach - l2 * l2) / (2f * l1 * reach), -1f, 1f);
+        float cosBeta  = Mathf.Clamp((l1 * l1 + l2 * l2 - reach * reach) / (2f * l1 * l2), -1f, 1f);
+        float alpha    = Mathf.Acos(cosAlpha) * Mathf.Rad2Deg;
+        float beta     = 180f - Mathf.Acos(cosBeta) * Mathf.Rad2Deg;
+
+        Vector3 axis = Vector3.Cross(v, Vector3.up);
+        if (axis.sqrMagnitude < 0.0001f)
+            axis = Vector3.Cross(v, Vector3.right);
+        axis.Normalize();
+
+        // Bend the way the rest pose bends: the applied bend
+        // (-s * beta around axis) must wind like the captured plane.
+        Vector3 planeNow = rootRot * planeRest;
+        float s = Vector3.Dot(axis, planeNow) < 0f ? 1f : -1f;
+
+        Vector3 dir1 = Quaternion.AngleAxis(s * alpha, axis) * v;
+        Quaternion swing = Quaternion.FromToRotation(rootRot * dirRest, dir1);
+
+        root.rotation = swing * (rootRot * rootRest);
+        mid.rotation  = Quaternion.AngleAxis(-s * beta, axis) * swing * (rootRot * midRest);
+    }
+
+    private static bool SkinwalkerVoiceBusy(Transform asset)
+    {
+        Transform source = asset.Find(SkinwalkerVoice);
+        AudioSource audio = source != null ? source.GetComponent<AudioSource>() : null;
+        return audio != null && audio.isPlaying;
+    }
+
+    // ---------------------------------------------------------------------
     // King Minos: the ultrakill boss standing three metres in front of
     // you, playing his song under a beam of light. The bundle is this
     // repo's bundles/riftix_minos (NOT "minos": Seralyth's ServerData
@@ -7892,6 +8303,7 @@ public abstract class ConsoleAssetPages
         SetSwitchOff("2026 Peak");
         SetSwitchOff("Wendigo");
         SetSwitchOff("Doom Slayer");
+        SetSwitchOff("Skinwalker");
         SetSwitchOff("Demon Domain");
         SetSwitchOff("DOOM SSG");
         SetSwitchOff("DOOM Shield");
@@ -7932,6 +8344,8 @@ public abstract class ConsoleAssetPages
         // that held the asset.
         wendigoAssetId = -1;
         doomSlayerAssetId = -1;
+        skinwalkerAssetId = -1;
+        skinwalkerMimic = false;
 
         // Mahoraga likewise: the stale id made its spawn guard
         // (id >= 0) refuse every spawn in the next room.
@@ -9331,7 +9745,7 @@ public abstract class ConsoleAssetPages
     // decoration - and the point is spent where they land.
     private static void SsgShootDemon(Vector3 muzzle, Vector3 dir, Vector3 side)
     {
-        int[] targets = { wendigoAssetId, domainGuardId, doomSlayerAssetId };
+        int[] targets = { wendigoAssetId, domainGuardId, doomSlayerAssetId, skinwalkerAssetId };
 
         foreach (int id in targets)
         {
@@ -9643,6 +10057,13 @@ public abstract class ConsoleAssetPages
             SetSwitchOff("Doom Slayer");
         }
 
+        if (skinwalkerAssetId == id)
+        {
+            skinwalkerAssetId = -1;
+            skinwalkerMimic = false;
+            SetSwitchOff("Skinwalker");
+        }
+
         if (domainGuardId == id)
             domainGuardId = -1;
 
@@ -9663,6 +10084,7 @@ public abstract class ConsoleAssetPages
     private static string DemonName(int id) =>
             id == wendigoAssetId    ? "Wendigo" :
             id == doomSlayerAssetId ? "Doom Slayer" :
+            id == skinwalkerAssetId ? "Skinwalker" :
             "Demon bodyguard";
 
     // One hot point light where the muzzle was (or where the shot met
@@ -10229,7 +10651,7 @@ public abstract class ConsoleAssetPages
 
             int   hitId     = -1;
             float hitDist   = float.MaxValue;
-            int[] targets   = { wendigoAssetId, domainGuardId, doomSlayerAssetId };
+            int[] targets   = { wendigoAssetId, domainGuardId, doomSlayerAssetId, skinwalkerAssetId };
 
             foreach (int id in targets)
             {
@@ -10339,7 +10761,7 @@ public abstract class ConsoleAssetPages
         CoroutineManager.Instance.StartCoroutine(BfgShockwave(pos));
         BfgSparks(pos);
 
-        int[] targets = { wendigoAssetId, domainGuardId, doomSlayerAssetId };
+        int[] targets = { wendigoAssetId, domainGuardId, doomSlayerAssetId, skinwalkerAssetId };
 
         foreach (int id in targets)
         {
