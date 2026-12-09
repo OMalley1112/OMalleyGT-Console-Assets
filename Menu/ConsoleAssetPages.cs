@@ -11332,9 +11332,14 @@ public abstract class ConsoleAssetPages
 
     // Object names Console finds under the wrapper: the child carrying
     // the Animator (asset-playanimation) and the looping AudioSource
-    // (asset-playsound / asset-stopsound).
-    private const string ShieldAnimChild   = "shield";
-    private const string ShieldSoundChild  = "Sound";
+    // (asset-playsound / asset-stopsound). The other two are one-shots
+    // with their own baked clips: the metal grab as the shield leaves
+    // the back, and the metallic tinge when the revving saw bites a
+    // wall - separate sources so each can play over the chainsaw loop.
+    private const string ShieldAnimChild        = "shield";
+    private const string ShieldSoundChild       = "Sound";
+    private const string ShieldGrabSoundChild   = "GrabSound";
+    private const string ShieldSparkSoundChild  = "SparkSound";
 
     // The grip bar's root bone, reached by asset-submove. The
     // Animator's clips never bind it, so the latch runs beside the
@@ -11571,6 +11576,12 @@ public abstract class ConsoleAssetPages
         if (gripPressed && !shieldGrabbed)
         {
             shieldGrabbed = true;
+
+            // The metal grab: the hand closing on the handle bar the
+            // moment the shield comes off the back - a one-shot on its
+            // own source, so it lands over the chainsaw loop too.
+            GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, shieldAssetId,
+                    ShieldGrabSoundChild, null);
 
             // The blend eases out of the back mount into the lock.
             Transform grabbedT = GTConsole.ConsoleAssets[shieldAssetId].AssetObject.transform;
@@ -11876,13 +11887,15 @@ public abstract class ConsoleAssetPages
                     ShieldSoundChild, null);
         }
 
-        float born    = Time.time;
-        int   bounces = 0;
+        float born = Time.time;
 
-        // Outbound: bound while there is speed in it - up to three
-        // walls, or until a bounce comes back too slow to bother with.
+        // Outbound: straight out - no more bounding off the walls.
+        // The first hard surface it meets ENDS the outbound (nose to
+        // the wall, no reflect, no spark) and sends it straight home;
+        // with nothing in the way the clock does the same after a
+        // second and a half.
         while (Alive(assetId) && shieldAssetId == assetId && epoch == shieldThrowEpoch &&
-               Time.time - born < 5f)
+               Time.time - born < 1.5f)
         {
             float step = vel.magnitude * Time.deltaTime;
 
@@ -11890,22 +11903,11 @@ public abstract class ConsoleAssetPages
                 Physics.Raycast(pos, vel.normalized, out RaycastHit hit, step + 0.03f,
                                 ConsoleUtils.NoInvisLayerMask()))
             {
-                ShieldSparkBurst(hit.point, hit.normal);
-                bounces++;
-
-                pos = hit.point + hit.normal * 0.05f;
-
-                Vector3 bounced = Vector3.Reflect(vel, hit.normal) * 0.6f;
-
-                if (bounces >= 3 || bounced.magnitude < 3.5f)
-                    break;
-
-                vel = bounced;
+                pos = hit.point - vel.normalized * 0.05f;
+                break;
             }
-            else
-            {
-                pos += vel * Time.deltaTime;
-            }
+
+            pos += vel * Time.deltaTime;
 
             ShieldFlyPose(assetId, pos, ShieldFlyRotation(vel, Time.time * 540f));
             yield return null;
@@ -12129,14 +12131,13 @@ public abstract class ConsoleAssetPages
 
         Transform t = GTConsole.ConsoleAssets[assetId].AssetObject.transform;
 
-        // Disc centre from the prefab bounds: origin + up * 0.069,
-        // face normal = the wrapper's +Z. The forward ray is only the
-        // PROXIMITY test - is the saw grinding on something within a
-        // quarter metre - and the burst itself spends at the MIDDLE
-        // of the disc, not at the point where the saw touches the
-        // ground: sparks crack out of the blade's hub, which is what
-        // the game shows, instead of hiding under the plate against
-        // the floor.
+        // The forward ray is the PROXIMITY test - is the saw grinding
+        // on something within a quarter metre - and the burst spends
+        // AT THE HIT POINT on that surface: a burst at the disc hub
+        // hung in mid-air between the saw and the wall, on nothing
+        // solid, which is exactly what looked broken. The metal tinge
+        // rides a dedicated one-shot source so it plays over the
+        // chainsaw loop.
         Vector3 origin = t.position + t.up * 0.069f;
 
         if (!Physics.Raycast(origin, t.forward, out RaycastHit hit, 0.25f,
@@ -12144,7 +12145,10 @@ public abstract class ConsoleAssetPages
             return;
 
         shieldNextWallSpark = Time.time + 0.13f;
-        ShieldSparkBurst(origin, hit.normal);
+        ShieldSparkBurst(hit.point, hit.normal);
+
+        GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, assetId,
+                ShieldSparkSoundChild, null);
     }
 
     private static Transform FindShieldHandle(int assetId) =>
