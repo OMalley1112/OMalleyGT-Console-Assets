@@ -4274,6 +4274,118 @@ public abstract class ConsoleAssetPages
     }
 
     // ---------------------------------------------------------------------
+    // Doom Slayer: bundles/doomslayer - the Doom Slayer rig at human size
+    // (1.9 m), planted three metres in front of you. His idle / walk /
+    // run cycle is baked into the bundle's AnimatorController (no
+    // parameters: each state hands over to the next when its clip runs
+    // out), so there is nothing to sync - every client that receives the
+    // spawn just watches the same loop. The rig is 96 units tall in the
+    // FBX and is built down to 1.9 metres, so the prefab root carries a
+    // 0.0198 scale that the death animation's asset-setscale steps
+    // start from.
+    // ---------------------------------------------------------------------
+
+    private const string DoomSlayerBundle = "doomslayer";
+    private const string DoomSlayerAsset  = "DoomSlayer";
+    private const float  DoomSlayerScale  = 0.0198f;
+
+    private static int doomSlayerAssetId = -1;
+
+    public static string DoomSlayerDisplay()
+    {
+        ButtonInfo button = Buttons.GetIndex("Doom Slayer");
+
+        string hp = Alive(doomSlayerAssetId) && demonHp.TryGetValue(doomSlayerAssetId, out int points)
+                            ? $" <color=yellow>{points}/{SsgMaxHp} HP</color>"
+                            : "";
+
+        return
+                $"Doom Slayer: {(button != null && button.enabled
+                                  ? "<color=green>ON</color>"
+                                  : "<color=red>OFF</color>")}{hp}";
+    }
+
+    public static void SpawnDoomSlayer()
+    {
+        if (!CanSpawn(out string reason))
+        {
+            SetSwitchOff("Doom Slayer");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification(reason);
+
+            return;
+        }
+
+        VRRig     localRig = VRRig.LocalRig;
+        Transform head     = localRig != null && localRig.head != null && localRig.head.rigTarget != null
+                                 ? localRig.head.rigTarget.transform
+                                 : null;
+
+        if (head == null)
+        {
+            SetSwitchOff("Doom Slayer");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification("Could not find your head - try again inside a room.");
+
+            return;
+        }
+
+        Vector3 forward = head.forward;
+        forward.y = 0f;
+
+        if (forward.sqrMagnitude < 0.0001f)
+            forward = Vector3.forward;
+
+        forward.Normalize();
+
+        // Three metres in front of you so he marches toward your face,
+        // standing on whatever is under that spot.
+        Vector3 ahead    = head.position + forward * SpawnDistance;
+        Vector3 position = ahead;
+
+        if (Physics.Raycast(ahead, Vector3.down, out RaycastHit hit, 20f))
+            position.y = hit.point.y;
+        else
+            position.y = head.position.y - 2f;
+
+        Vector3 toPlayer = head.position - position;
+        toPlayer.y = 0f;
+
+        if (toPlayer.sqrMagnitude < 0.0001f)
+            toPlayer = forward;
+
+        toPlayer.Normalize();
+
+        Quaternion rotation = Quaternion.LookRotation(toPlayer);
+
+        doomSlayerAssetId = GTConsole.GetFreeAssetID();
+
+        // Spawn first; every command after it waits for the asset to
+        // exist (Console gives each one up to ten seconds).
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, DoomSlayerBundle, DoomSlayerAsset, doomSlayerAssetId);
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, doomSlayerAssetId);
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, doomSlayerAssetId, position);
+        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, doomSlayerAssetId, rotation);
+        GTConsole.ExecuteCommand("asset-setscale", ReceiverGroup.All, doomSlayerAssetId, Vector3.one * DoomSlayerScale);
+
+        // Three hit points for the shotgun to spend.
+        StampDemon(doomSlayerAssetId, DoomSlayerScale);
+
+        NotifiLib.SendNotification("Doom Slayer.");
+    }
+
+    public static void RemoveDoomSlayer()
+    {
+        DestroyAsset(doomSlayerAssetId);
+
+        demonHp.Remove(doomSlayerAssetId);
+        demonBaseScale.Remove(doomSlayerAssetId);
+        doomSlayerAssetId = -1;
+    }
+
+    // ---------------------------------------------------------------------
     // King Minos: the ultrakill boss standing three metres in front of
     // you, playing his song under a beam of light. The bundle is this
     // repo's bundles/riftix_minos (NOT "minos": Seralyth's ServerData
@@ -7779,6 +7891,7 @@ public abstract class ConsoleAssetPages
         SetSwitchOff("Tornado");
         SetSwitchOff("2026 Peak");
         SetSwitchOff("Wendigo");
+        SetSwitchOff("Doom Slayer");
         SetSwitchOff("Demon Domain");
         SetSwitchOff("DOOM SSG");
         SetSwitchOff("DOOM Shield");
@@ -7818,6 +7931,7 @@ public abstract class ConsoleAssetPages
         // The wendigo is equally room-bound: its id goes with the room
         // that held the asset.
         wendigoAssetId = -1;
+        doomSlayerAssetId = -1;
 
         // Mahoraga likewise: the stale id made its spawn guard
         // (id >= 0) refuse every spawn in the next room.
@@ -9217,7 +9331,7 @@ public abstract class ConsoleAssetPages
     // decoration - and the point is spent where they land.
     private static void SsgShootDemon(Vector3 muzzle, Vector3 dir, Vector3 side)
     {
-        int[] targets = { wendigoAssetId, domainGuardId };
+        int[] targets = { wendigoAssetId, domainGuardId, doomSlayerAssetId };
 
         foreach (int id in targets)
         {
@@ -9392,7 +9506,7 @@ public abstract class ConsoleAssetPages
         if (hp > 0)
         {
             NotifiLib.SendNotification(
-                    (id == wendigoAssetId ? "Wendigo" : "Demon bodyguard") +
+                    DemonName(id) +
                     $" hit - <color=red>{hp}</color> HP left.");
 
             CoroutineManager.Instance.StartCoroutine(SsgKnockBack(id, dir));
@@ -9523,6 +9637,12 @@ public abstract class ConsoleAssetPages
             SetSwitchOff("Wendigo");
         }
 
+        if (doomSlayerAssetId == id)
+        {
+            doomSlayerAssetId = -1;
+            SetSwitchOff("Doom Slayer");
+        }
+
         if (domainGuardId == id)
             domainGuardId = -1;
 
@@ -9538,6 +9658,12 @@ public abstract class ConsoleAssetPages
         demonHp[assetId]        = SsgMaxHp;
         demonBaseScale[assetId] = scale;
     }
+
+    // Which demon took the hit, for the callout.
+    private static string DemonName(int id) =>
+            id == wendigoAssetId    ? "Wendigo" :
+            id == doomSlayerAssetId ? "Doom Slayer" :
+            "Demon bodyguard";
 
     // One hot point light where the muzzle was (or where the shot met
     // the demon), burning down over a couple of frames - the cowboy's
@@ -10103,7 +10229,7 @@ public abstract class ConsoleAssetPages
 
             int   hitId     = -1;
             float hitDist   = float.MaxValue;
-            int[] targets   = { wendigoAssetId, domainGuardId };
+            int[] targets   = { wendigoAssetId, domainGuardId, doomSlayerAssetId };
 
             foreach (int id in targets)
             {
@@ -10213,7 +10339,7 @@ public abstract class ConsoleAssetPages
         CoroutineManager.Instance.StartCoroutine(BfgShockwave(pos));
         BfgSparks(pos);
 
-        int[] targets = { wendigoAssetId, domainGuardId };
+        int[] targets = { wendigoAssetId, domainGuardId, doomSlayerAssetId };
 
         foreach (int id in targets)
         {
@@ -10696,7 +10822,7 @@ public abstract class ConsoleAssetPages
             demonHp[id] = hp;
 
             NotifiLib.SendNotification(
-                    (id == wendigoAssetId ? "Wendigo" : "Demon bodyguard") +
+                    DemonName(id) +
                     $" hit - <color=red>{hp}</color> HP left.");
 
             CoroutineManager.Instance.StartCoroutine(SsgKnockBack(id, dir));

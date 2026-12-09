@@ -1260,6 +1260,15 @@ public abstract class Buttons
 
             new()
             {
+                    buttonText    = "Doom Slayer",
+                    enableMethod  = ConsoleAssetPages.SpawnDoomSlayer,
+                    disableMethod = ConsoleAssetPages.RemoveDoomSlayer,
+                    displayText   = ConsoleAssetPages.DoomSlayerDisplay,
+                    toolTip       = "The Doom Slayer stands three metres in front of you at human size and cycles idle, walk and run. Three hit points for the DOOM SSG and the BFG 9000.",
+            },
+
+            new()
+            {
                     buttonText    = "Demon Domain",
                     enableMethod  = ConsoleAssetPages.SpawnDomain,
                     disableMethod = ConsoleAssetPages.RemoveDomain,
