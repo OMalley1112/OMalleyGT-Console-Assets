@@ -513,12 +513,20 @@ public class Main : MonoBehaviour
 
             // Open the menu with either face button on the active hand:
             // X or Y on the left controller, A or B on the right one.
+            // Exception: while the BFG 10000 stands, A is the CHARGE
+            // button (Bfg10kTick reads its edge) and comes off menu
+            // duty - B still opens the menu, so the gun can never lock
+            // you out of the page that spawned it.
+            bool rightChargeFree =
+                    ControllerInputPoller.instance.rightControllerPrimaryButton &&
+                    !ConsoleAssetPages.Bfg10kArmed;
+
             bool menuButtonPressed =
                     !rightHanded &&
                     (ControllerInputPoller.instance.leftControllerPrimaryButton   ||
                      ControllerInputPoller.instance.leftControllerSecondaryButton) ||
                     rightHanded &&
-                    (ControllerInputPoller.instance.rightControllerPrimaryButton   ||
+                    (rightChargeFree ||
                      ControllerInputPoller.instance.rightControllerSecondaryButton);
 
             bool keyboardOpen =

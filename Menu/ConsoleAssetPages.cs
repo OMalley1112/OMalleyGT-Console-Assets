@@ -8312,6 +8312,7 @@ public abstract class ConsoleAssetPages
         // the rows read ON with no asset behind them after a room change,
         // and the first press is a wasted no-op remove.
         SetSwitchOff("BFG 9000");
+        SetSwitchOff("BFG 10000");
         SetSwitchOff("Portal Gun");
         SetSwitchOff("Scythe");
         SetSwitchOff("Keyboard Sword");
@@ -8374,6 +8375,12 @@ public abstract class ConsoleAssetPages
         // of ball, spark and beam in the air go with the room.
         bfgAssetId = -1;
         DropBfgFX();
+
+        // The BFG 10000 likewise: the id, the charge clock and every
+        // lock-on beam go with the room - a charge mid-run must not
+        // fire into the next one.
+        bfg10kAssetId = -1;
+        DropBfg10kFX();
 
         // The shield likewise: its id goes with the room that held the
         // asset, and the trigger edges that were driving the spin go
@@ -11301,6 +11308,513 @@ public abstract class ConsoleAssetPages
         bfgShock         = null;
         bfgRecoilActive  = false;
         bfgTriggerWasDown = false;
+    }
+
+    // ---------------------------------------------------------------------
+    // The BFG 10000 from DOOM Eternal, built by BuildBfg10kBundle in the
+    // 6000.2.9f1 bundle project and committed under bundles/riftix_bfg10k.
+    // It does NOT ride a hand: the wrapper parents to the BODY anchor and
+    // stands beside you, muzzle forward. Press A (the right face button -
+    // while the gun is up, A is taken off the menu and B still opens it)
+    // and it charges for ten seconds - a green orb at the muzzle swells
+    // and lights the gun green the whole time - then fires ITSELF, no
+    // second press: flash, baked blast, plasma burst at the muzzle, and
+    // one thick green beam per RIFTIX player in the room - the players
+    // publishing the riftix property, i.e. the ones on your menu, never a
+    // normal player - each beam STICKING to its target for as long as it
+    // burns. The beam does NOTHING to the target: no damage, no shove, no
+    // kill - it lights them up and that is the whole trick (same policy
+    // as every kill effect on this page: local FX only). Admin-gated like
+    // the rest of the page: CanSpawn at spawn time plus LocalAdminAccess
+    // inside the tick.
+    // ---------------------------------------------------------------------
+
+    private const string Bfg10kBundle = "riftix_bfg10k";
+    private const string Bfg10kAsset  = "Bfg10kRiftix";
+
+    // BindObject's anchor slots: 0 head, 1 left hand, 2 right hand, 3 body.
+    private const int Bfg10kAnchor = 3;
+
+    // One full charge and what comes out of it: ten seconds to the
+    // self-fire, each lock-on beam burning 1.6 s behind the player it
+    // follows, and the star line's widths - wider than the BFG 9000's
+    // zap because this one is the show.
+    private const float Bfg10kChargeTime = 10f;
+    private const float Bfg10kBeamLife    = 1.6f;
+    private const float Bfg10kBeamGlow    = 0.30f;
+    private const float Bfg10kBeamCore    = 0.10f;
+
+    // The charge orb: born at the muzzle, swells from a bead to more
+    // than half a metre over the ten seconds.
+    private const float Bfg10kOrbMin = 0.07f;
+    private const float Bfg10kOrbMax = 0.55f;
+
+    // Fallback muzzle when the built prefab's Muzzle child is missing:
+    // half the builder's 1.5 m along the body, where the tip lands.
+    private const float Bfg10kMuzzleFallback = 0.75f;
+
+    // Where beside you it stands, in body space: a shoulder's width to
+    // the right and a touch forward so the barrel clears your own
+    // collider. The HEIGHT is measured off your head in FitBfg10k
+    // instead of a guessed constant, because no anchor slot hands you
+    // where the body root sits.
+    private static readonly Vector3 Bfg10kSideOffset = new Vector3(0.65f, 0f, 0.30f);
+
+    private static int   bfg10kAssetId = -1;
+    private static bool  bfg10kAWasDown;
+    private static bool  bfg10kCharging;
+    private static float bfg10kChargeStart;
+
+    // The charge orb itself: a child of the gun, so it dies with the
+    // gun; the point light rides the same object.
+    private static GameObject bfg10kOrb;
+    private static Light      bfg10kOrbLight;
+
+    // Lock-on beams standing in the room, kept so DropBfg10kFX can
+    // take them down with the gun that fired them - the BFG 9000's
+    // list is its own, so a remove of one gun never kills the other's
+    // beams.
+    private static readonly List<GameObject> bfg10kBeams = new();
+
+    public static string Bfg10kDisplay()
+    {
+        ButtonInfo button = Buttons.GetIndex("BFG 10000");
+
+        return
+                $"BFG 10000: {(button != null && button.enabled
+                                    ? "<color=green>ON</color>"
+                                    : "<color=red>OFF</color>")}";
+    }
+
+    // A is the charge button while the gun is standing: Main's Prefix
+    // reads this to take A off the menu (B still opens it), so the
+    // press that starts a charge does not flash the menu on the way
+    // past. Alive only - while the bundle is still downloading there
+    // is no gun to charge and A must keep opening the menu.
+    public static bool Bfg10kArmed => Alive(bfg10kAssetId);
+
+    public static void SpawnBfg10k()
+    {
+        if (!CanSpawn(out string reason))
+        {
+            SetSwitchOff("BFG 10000");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification(reason);
+
+            return;
+        }
+
+        if (bfg10kAssetId >= 0)
+            return;
+
+        bfg10kAssetId = GTConsole.GetFreeAssetID();
+
+        // Same run as the BFG 9000: spawn, colliders out (nobody
+        // climbs a cannon), body anchor, placeholder zero pose, then
+        // the fit moves it out to your side. Nothing plays at spawn -
+        // the beam waits on A.
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, Bfg10kBundle, Bfg10kAsset, bfg10kAssetId);
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, bfg10kAssetId);
+        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, bfg10kAssetId, Bfg10kAnchor,
+                PhotonNetwork.LocalPlayer.ActorNumber);
+        GTConsole.ExecuteCommand("asset-setlocalposition", ReceiverGroup.All, bfg10kAssetId, Vector3.zero);
+        GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.All, bfg10kAssetId,
+                Quaternion.identity);
+
+        NotifiLib.SendNotification("BFG 10000 standing by. Press A: ten seconds charging, then it fires itself at every RIFTIX player.");
+
+        // Seed the A edge from whatever the button is doing right now,
+        // so a button held over from the spawn press cannot read as a
+        // fresh charge on the first tick.
+        try
+        {
+            bfg10kAWasDown = ControllerInputPoller.instance.rightControllerPrimaryButton;
+        }
+        catch
+        {
+            bfg10kAWasDown = false;
+        }
+
+        bfg10kCharging    = false;
+        bfg10kChargeStart = 0f;
+
+        CoroutineManager.Instance.StartCoroutine(FitBfg10k());
+        CoroutineManager.Instance.StartCoroutine(ResendBfg10k());
+    }
+
+    public static void RemoveBfg10k()
+    {
+        DestroyAsset(bfg10kAssetId);
+
+        bfg10kAssetId = -1;
+        DropBfg10kFX();
+    }
+
+    // Anyone still downloading the bundle when the spawn burst went out
+    // drops the follow-ups, so re-anchor twelve seconds later and fit
+    // again - the BFG 9000's resend, verbatim.
+    private static IEnumerator ResendBfg10k()
+    {
+        int id = bfg10kAssetId;
+
+        yield return new WaitForSeconds(12f);
+
+        if (!Alive(id) || bfg10kAssetId != id)
+            yield break;
+
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, id);
+        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, id, Bfg10kAnchor,
+                PhotonNetwork.LocalPlayer.ActorNumber);
+        CoroutineManager.Instance.StartCoroutine(FitBfg10k());
+    }
+
+    // Beside you at chest height: the side offset is body space (it
+    // turns with you), the height is measured off your own head so it
+    // lands the same whether the body root sits at your chest or your
+    // feet - the one measurement no anchor slot hands you. World to
+    // body-local, then the command, the cowboy hat's fit verbatim.
+    private static IEnumerator FitBfg10k()
+    {
+        int assetId = bfg10kAssetId;
+
+        float giveUp = Time.time + 15f;
+
+        while (!Alive(assetId) && Time.time < giveUp)
+            yield return null;
+
+        if (!Alive(assetId) || bfg10kAssetId != assetId)
+            yield break;
+
+        yield return null;
+        yield return null;
+
+        VRRig localRig = VRRig.LocalRig;
+
+        if (localRig == null || localRig.headMesh == null || localRig.bodyTransform == null)
+            yield break;
+
+        Transform head = localRig.headMesh.transform;
+        Transform body = localRig.bodyTransform;
+
+        Vector3 world = head.position + Vector3.down * 0.35f +
+                        body.right * Bfg10kSideOffset.x +
+                        body.forward * Bfg10kSideOffset.z;
+        Vector3 local = body.InverseTransformPoint(world);
+
+        GTConsole.ExecuteCommand("asset-setlocalposition", ReceiverGroup.All, assetId, local);
+    }
+
+    // One line from Console's Update: the A edge starts a charge, the
+    // orb swells with the clock, and ten seconds flat the gun fires
+    // itself - the BFG 9000's tick shape with a slower trigger on the
+    // end. Nothing here re-poses the gun (the body anchor owns that);
+    // the beam coroutines own their own geometry.
+    public static void Bfg10kTick()
+    {
+        if (bfg10kAssetId < 0)
+        {
+            if (bfg10kCharging)
+                DropBfg10kCharge();
+
+            return;
+        }
+
+        bool gunAlive = Alive(bfg10kAssetId);
+
+        bool aDown;
+
+        try
+        {
+            aDown = ControllerInputPoller.instance.rightControllerPrimaryButton;
+        }
+        catch
+        {
+            aDown = false;
+        }
+
+        bool fresh = aDown && !bfg10kAWasDown;
+        bfg10kAWasDown = aDown;
+
+        // Gun gone (remove, room change) or the admin right gone: the
+        // charge dies with them rather than firing from a dead id.
+        if (!gunAlive || !HamburburData.LocalAdminAccess)
+        {
+            if (bfg10kCharging)
+                DropBfg10kCharge();
+
+            return;
+        }
+
+        if (!bfg10kCharging)
+        {
+            if (fresh)
+                Bfg10kStartCharge();
+
+            return;
+        }
+
+        float t = (Time.time - bfg10kChargeStart) / Bfg10kChargeTime;
+
+        Bfg10kGrowOrb(t);
+
+        // Auto-fire: no second press, ten seconds flat.
+        if (t >= 1f)
+            Bfg10kFire();
+    }
+
+    // A pressed: the charge begins. The orb is born on the muzzle
+    // child so it rides the gun wherever the body takes it, and the
+    // hand buzzes once so the start is felt as well as seen.
+    private static void Bfg10kStartCharge()
+    {
+        Transform gun = GTConsole.ConsoleAssets[bfg10kAssetId].AssetObject.transform;
+
+        bfg10kCharging    = true;
+        bfg10kChargeStart = Time.time;
+
+        GameObject orb = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Object.Destroy(orb.GetComponent<Collider>());
+        orb.name = "RIFTIX_Bfg10kCharge";
+
+        Transform muzzle = gun.Find("Muzzle");
+
+        if (muzzle != null)
+        {
+            orb.transform.SetParent(muzzle, false);
+        }
+        else
+        {
+            orb.transform.SetParent(gun, false);
+            orb.transform.localPosition = Vector3.forward * Bfg10kMuzzleFallback;
+        }
+
+        Renderer orbRenderer = orb.GetComponent<Renderer>();
+
+        if (orbRenderer != null)
+        {
+            Material material = FinaleOpaqueMaterial(new Color(0.55f, 1f, 0.55f));
+
+            if (material != null)
+                SetFxMaterial(orbRenderer, material);
+        }
+
+        Light light = orb.AddComponent<Light>();
+        light.type      = LightType.Point;
+        light.color     = new Color(0.45f, 1f, 0.5f);
+        light.range     = 1f;
+        light.intensity = 1f;
+        light.shadows   = LightShadows.None;
+
+        bfg10kOrb      = orb;
+        bfg10kOrbLight = light;
+
+        Bfg10kGrowOrb(0f);
+
+        GorillaTagger tagger = GorillaTagger.Instance;
+
+        if (tagger != null)
+            tagger.StartVibration(false, 0.35f, 0.12f);
+
+        NotifiLib.SendNotification("BFG 10000 charging... it fires itself in ten seconds.");
+    }
+
+    // The orb over the ten seconds: swells from a bead past half a
+    // metre, lights harder as it goes, and pulses faster near the end
+    // so the last seconds read as "about to go".
+    private static void Bfg10kGrowOrb(float t)
+    {
+        if (bfg10kOrb == null)
+            return;
+
+        float k      = Mathf.Clamp01(t);
+        float swell  = Mathf.Lerp(Bfg10kOrbMin, Bfg10kOrbMax, k * k);
+        float pulse  = 1f + 0.06f * Mathf.Sin(Time.time * (6f + 14f * k));
+
+        bfg10kOrb.transform.localScale = Vector3.one * (swell * pulse);
+
+        if (bfg10kOrbLight != null)
+        {
+            bfg10kOrbLight.intensity = Mathf.Lerp(0.8f, 7f, k);
+            bfg10kOrbLight.range     = Mathf.Lerp(0.6f, 4f, k);
+        }
+    }
+
+    // Charge gone without firing (gun removed, admin right lost, room
+    // change): the orb usually dies as a child of the gun, but the
+    // STATE has to come down here too or the next A press thinks a
+    // charge is already running.
+    private static void DropBfg10kCharge()
+    {
+        if (bfg10kOrb != null)
+            Object.Destroy(bfg10kOrb);
+
+        bfg10kOrb         = null;
+        bfg10kOrbLight    = null;
+        bfg10kCharging    = false;
+        bfg10kChargeStart = 0f;
+    }
+
+    // Ten seconds up: it fires itself. Flash, blast, muzzle burst,
+    // the hand buzzes - then one thick green beam per RIFTIX player.
+    // The riftix property is what "on your menu" means on the network:
+    // a player without it is never locked, and even a locked player is
+    // untouched - no damage, no shove, no kill. The beam is the whole
+    // payload.
+    private static void Bfg10kFire()
+    {
+        if (!Alive(bfg10kAssetId))
+        {
+            DropBfg10kCharge();
+            return;
+        }
+
+        DropBfg10kCharge();
+
+        Transform gun = GTConsole.ConsoleAssets[bfg10kAssetId].AssetObject.transform;
+
+        Transform muzzleChild = gun.Find("Muzzle");
+        Vector3 muzzle = muzzleChild != null
+                                 ? muzzleChild.position
+                                 : gun.TransformPoint(0f, 0f, Bfg10kMuzzleFallback);
+
+        SsgFlashAt(muzzle, 16f, 26f, 0.16f, new Color(0.4f, 1f, 0.45f));
+
+        BfgParticleCloud(muzzle, 34, new Color(0.55f, 1f, 0.5f, 0.9f),
+                new ParticleSystem.MinMaxCurve(3f, 8f),
+                new ParticleSystem.MinMaxCurve(0.05f, 0.14f), 0.5f, 0.5f, false);
+
+        BfgBlastBurst(muzzle);
+
+        GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, bfg10kAssetId, "Sound", null);
+
+        GorillaTagger tagger = GorillaTagger.Instance;
+
+        if (tagger != null)
+            tagger.StartVibration(false, 1f, 0.22f);
+
+        int locks = 0;
+
+        foreach (VRRig rig in VRRigCache.ActiveRigs)
+        {
+            if (rig == null || rig == VRRig.LocalRig || rig.Creator == null)
+                continue;
+
+            Photon.Realtime.Player player = rig.Creator.GetPlayerRef();
+
+            if (player == null || player.CustomProperties == null ||
+                !player.CustomProperties.ContainsKey("riftix"))
+                continue;
+
+            Transform target = rig.headMesh != null
+                                       ? rig.headMesh.transform
+                                       : rig.transform;
+
+            CoroutineManager.Instance.StartCoroutine(Bfg10kBeam(muzzle, target, bfg10kAssetId));
+            locks++;
+        }
+
+        NotifiLib.SendNotification(locks > 0
+                                           ? $"BFG 10000 fired - green beam locked onto {locks} RIFTIX player{(locks == 1 ? "" : "s")}."
+                                           : "BFG 10000 fired - no RIFTIX players in the room to lock onto.");
+    }
+
+    // One lock-on beam: a green sheath with a white-hot core that
+    // STICKS to the target - re-aimed every frame for as long as it
+    // burns, so a player who ducks drags the line with them - then it
+    // dies on its own clock, or the gun's, or theirs. It touches
+    // nothing: no damage, no shove, no kill. Local like every other FX
+    // on this page.
+    private static IEnumerator Bfg10kBeam(Vector3 from, Transform target, int gunId)
+    {
+        GameObject beam = new("RIFTIX_Bfg10kBeam");
+
+        GameObject glow = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        Object.Destroy(glow.GetComponent<Collider>());
+        glow.transform.SetParent(beam.transform, false);
+
+        Renderer glowRenderer = glow.GetComponent<Renderer>();
+
+        if (glowRenderer != null)
+        {
+            Material material = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.4f, 0.55f));
+
+            if (material != null)
+                SetFxMaterial(glowRenderer, material);
+            else
+                Object.Destroy(glow);
+        }
+
+        GameObject core = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        Object.Destroy(core.GetComponent<Collider>());
+        core.transform.SetParent(beam.transform, false);
+
+        Renderer coreRenderer = core.GetComponent<Renderer>();
+
+        if (coreRenderer != null)
+        {
+            Material material = FinaleOpaqueMaterial(new Color(0.85f, 1f, 0.7f));
+
+            if (material != null)
+                SetFxMaterial(coreRenderer, material);
+        }
+
+        bfg10kBeams.Add(beam);
+
+        float born = Time.time;
+
+        while (Time.time - born < Bfg10kBeamLife &&
+               beam != null && target != null && Alive(gunId))
+        {
+            Vector3 span   = target.position - from;
+            float   length = span.magnitude;
+
+            if (length > 0.05f)
+            {
+                // The same crackle the BFG 9000's zap rides: widths
+                // jitter on Perlin so the line reads as current in
+                // the air rather than a rigid bar.
+                float crackle = 0.8f + 0.4f * Mathf.PerlinNoise(Time.time * 30f, gunId * 7.3f);
+
+                beam.transform.position = from + span * 0.5f;
+                beam.transform.rotation = Quaternion.LookRotation(span / length);
+
+                if (glow != null)
+                {
+                    glow.transform.localScale =
+                            new Vector3(Bfg10kBeamGlow * crackle, Bfg10kBeamGlow * crackle, length);
+                }
+
+                if (core != null)
+                {
+                    core.transform.localScale =
+                            new Vector3(Bfg10kBeamCore * crackle, Bfg10kBeamCore * crackle, length);
+                }
+            }
+
+            yield return null;
+        }
+
+        bfg10kBeams.Remove(beam);
+
+        if (beam != null)
+            Object.Destroy(beam);
+    }
+
+    // Everything in the air dies with the gun that fired it: beams,
+    // the charge orb and the charge clock, so the button reads OFF
+    // with nothing left glowing in the room.
+    private static void DropBfg10kFX()
+    {
+        foreach (GameObject beam in bfg10kBeams)
+        {
+            if (beam != null)
+                Object.Destroy(beam);
+        }
+
+        bfg10kBeams.Clear();
+
+        DropBfg10kCharge();
     }
 
     // ---------------------------------------------------------------------
