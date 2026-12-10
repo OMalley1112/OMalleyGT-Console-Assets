@@ -33,9 +33,11 @@ public static class BuildBfg10kBundle
     const string PreviewDir = @"C:\Users\Charl\AppData\Local\Temp\opencode";
 
     // Life size, metres: the long axis (the barrel line) end to end.
-    // The BFG 9000 fits a palm at 0.9 m; this one STANDS beside you,
-    // so it reads at a metre and a half - taller than a crouched player.
-    const float ModelLength = 1.5f;
+    // The BFG 9000 fits a palm at 0.9 m; this one is the game's
+    // ORBITAL cannon stood up on the ground in front of you - five
+    // metres of barrel, about 2.6 m to the top of its base, well over
+    // a player's head.
+    const float ModelLength = 5.0f;
 
     // +1 if the muzzle points toward the +Z end of the long axis, -1
     // if it points back. Set off the side preview: the loader groups
@@ -569,25 +571,32 @@ public static class BuildBfg10kBundle
 
             // Middle of the gun on the origin (white) and the muzzle
             // tip (yellow): together they show where the pivot sits
-            // and which end the beam leaves from.
-            Marker(inst.transform, Vector3.zero,                                  new Color(0.95f, 0.95f, 0.95f), 0.05f);
-            Marker(inst.transform, new Vector3(0f, 0f, ModelLength * 0.5f),       new Color(1f, 0.9f, 0.2f),       0.05f);
+            // and which end the beam leaves from. Marker radius scales
+            // with the model or the five metre build hides them.
+            float shot = ModelLength / 1.5f;
+
+            Marker(inst.transform, Vector3.zero,                                  new Color(0.95f, 0.95f, 0.95f), 0.05f * shot);
+            Marker(inst.transform, new Vector3(0f, 0f, ModelLength * 0.5f),       new Color(1f, 0.9f, 0.2f),       0.05f * shot);
 
             Bounds b = Measure(inst);
             Vector3 mid = b.center;
 
-            Shoot(cam, rt, tex, "bfg10k_front", new Vector3(0f, 0f, b.max.z + 1.4f),
+            // The shot offsets were tuned on the 1.5 m build; scale
+            // them with the model so the five metre gun still fits
+            // the frame instead of filling it edge to edge.
+
+            Shoot(cam, rt, tex, "bfg10k_front", new Vector3(0f, 0f, b.max.z + 1.4f * shot),
                   new Vector3(0f, 0f, mid.z));
-            Shoot(cam, rt, tex, "bfg10k_rear",  new Vector3(0f, 0f, b.min.z - 1.4f),
+            Shoot(cam, rt, tex, "bfg10k_rear",  new Vector3(0f, 0f, b.min.z - 1.4f * shot),
                   new Vector3(0f, 0f, mid.z));
-            Shoot(cam, rt, tex, "bfg10k_muzzle", new Vector3(0f, 0f, b.max.z + 0.55f),
+            Shoot(cam, rt, tex, "bfg10k_muzzle", new Vector3(0f, 0f, b.max.z + 0.55f * shot),
                   new Vector3(0f, 0f, mid.z));
-            Shoot(cam, rt, tex, "bfg10k_backclose", new Vector3(0f, 0f, b.min.z - 0.55f),
+            Shoot(cam, rt, tex, "bfg10k_backclose", new Vector3(0f, 0f, b.min.z - 0.55f * shot),
                   new Vector3(0f, 0f, mid.z));
-            Shoot(cam, rt, tex, "bfg10k_side",  mid + Vector3.right * 1.8f, mid);
-            Shoot(cam, rt, tex, "bfg10k_side2", mid + Vector3.left * 1.8f,  mid);
-            Shoot(cam, rt, tex, "bfg10k_top",   mid + Vector3.up * 1.8f,    mid);
-            Shoot(cam, rt, tex, "bfg10k_3q",    mid + new Vector3(1.3f, 0.8f, 1.4f), mid);
+            Shoot(cam, rt, tex, "bfg10k_side",  mid + Vector3.right * (1.8f * shot), mid);
+            Shoot(cam, rt, tex, "bfg10k_side2", mid + Vector3.left * (1.8f * shot),  mid);
+            Shoot(cam, rt, tex, "bfg10k_top",   mid + Vector3.up * (1.8f * shot),    mid);
+            Shoot(cam, rt, tex, "bfg10k_3q",    mid + new Vector3(1.3f, 0.8f, 1.4f) * shot, mid);
 
             Object.DestroyImmediate(inst);
         }

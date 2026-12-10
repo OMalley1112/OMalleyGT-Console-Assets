@@ -1201,7 +1201,7 @@ public abstract class Buttons
                     enableMethod  = ConsoleAssetPages.SpawnBfg10k,
                     disableMethod = ConsoleAssetPages.RemoveBfg10k,
                     displayText   = ConsoleAssetPages.Bfg10kDisplay,
-                    toolTip       = "The BFG 10000 stands beside you on its base. Press A: ten seconds of swelling green charge, then it fires itself - a thick green beam locks onto every RIFTIX player in the room and follows them, doing nothing but lighting them up. (A is off the menu while it stands; B still opens it.)",
+                    toolTip       = "The BFG 10000 stands on the ground in front of you on its own base - five metres of barrel, taller than a player. Press A: ten seconds of swelling green charge, then it fires itself - a thick green beam locks onto every RIFTIX player in the room and follows them, doing nothing but lighting them up. (A is off the menu while it stands; B still opens it.)",
             },
 
             new()

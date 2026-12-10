@@ -11313,8 +11313,10 @@ public abstract class ConsoleAssetPages
     // ---------------------------------------------------------------------
     // The BFG 10000 from DOOM Eternal, built by BuildBfg10kBundle in the
     // 6000.2.9f1 bundle project and committed under bundles/riftix_bfg10k.
-    // It does NOT ride a hand: the wrapper parents to the BODY anchor and
-    // stands beside you, muzzle forward. Press A (the right face button -
+    // It does NOT ride a hand or your body: it is placed WORLD-side and
+    // STANDS ON THE GROUND in front of you like the game's cannon - five
+    // metres of barrel on its own base, well over a player's head - and
+    // stays there when you walk away. Press A (the right face button -
     // while the gun is up, A is taken off the menu and B still opens it)
     // and it charges for ten seconds - a green orb at the muzzle swells
     // and lights the gun green the whole time - then fires ITSELF, no
@@ -11332,8 +11334,21 @@ public abstract class ConsoleAssetPages
     private const string Bfg10kBundle = "riftix_bfg10k";
     private const string Bfg10kAsset  = "Bfg10kRiftix";
 
-    // BindObject's anchor slots: 0 head, 1 left hand, 2 right hand, 3 body.
-    private const int Bfg10kAnchor = 3;
+    // BindObject's anchor slots are NOT used: no anchor command means
+    // the wrapper stays in world space, which is the whole point - it
+    // stands on the ground instead of following anybody.
+
+    // The stand, in metres. The builder normalizes the barrel to
+    // Bfg10kLength with the pivot at the bounds centre, and the model's
+    // height runs 0.2647 of its length (the Y bounds over the long
+    // axis), so half-height is what lifts the base onto the ground the
+    // ray finds instead of burying the gun to its middle. Ahead is
+    // measured to the gun's CENTRE: half a barrel plus a metre of
+    // clearance keeps your own collider out of its rear plate.
+    private const float Bfg10kLength   = 5.0f;
+    private const float Bfg10kHalfLen  = Bfg10kLength * 0.5f;
+    private const float Bfg10kHalfHigh = Bfg10kLength * 0.2647f;
+    private const float Bfg10kAhead    = Bfg10kHalfLen + 1.2f;
 
     // One full charge and what comes out of it: ten seconds to the
     // self-fire, each lock-on beam burning 1.6 s behind the player it
@@ -11344,26 +11359,28 @@ public abstract class ConsoleAssetPages
     private const float Bfg10kBeamGlow    = 0.30f;
     private const float Bfg10kBeamCore    = 0.10f;
 
-    // The charge orb: born at the muzzle, swells from a bead to more
-    // than half a metre over the ten seconds.
-    private const float Bfg10kOrbMin = 0.07f;
-    private const float Bfg10kOrbMax = 0.55f;
+    // The charge orb: born at the muzzle, swells from a bead to the
+    // better part of a metre over the ten seconds - sized for the
+    // five metre gun, not the palm-sized one.
+    private const float Bfg10kOrbMin = 0.10f;
+    private const float Bfg10kOrbMax = 0.85f;
 
     // Fallback muzzle when the built prefab's Muzzle child is missing:
-    // half the builder's 1.5 m along the body, where the tip lands.
-    private const float Bfg10kMuzzleFallback = 0.75f;
-
-    // Where beside you it stands, in body space: a shoulder's width to
-    // the right and a touch forward so the barrel clears your own
-    // collider. The HEIGHT is measured off your head in FitBfg10k
-    // instead of a guessed constant, because no anchor slot hands you
-    // where the body root sits.
-    private static readonly Vector3 Bfg10kSideOffset = new Vector3(0.65f, 0f, 0.30f);
+    // half the builder's 5 m along the body, where the tip lands.
+    private const float Bfg10kMuzzleFallback = Bfg10kHalfLen;
 
     private static int   bfg10kAssetId = -1;
     private static bool  bfg10kAWasDown;
     private static bool  bfg10kCharging;
     private static float bfg10kChargeStart;
+
+    // The pose it was planted with. Computed ONCE at spawn (or the
+    // first moment the bundle lands) and remembered, so the twelve
+    // second resend re-sends the SAME spot - recomputing there would
+    // drag the standing gun across the room to wherever you walked.
+    private static bool     bfg10kPlaced;
+    private static Vector3  bfg10kPlacedPos;
+    private static Quaternion bfg10kPlacedRot;
 
     // The charge orb itself: a child of the gun, so it dies with the
     // gun; the point light rides the same object.
@@ -11409,20 +11426,23 @@ public abstract class ConsoleAssetPages
             return;
 
         bfg10kAssetId = GTConsole.GetFreeAssetID();
+        bfg10kPlaced   = false;
 
         // Same run as the BFG 9000: spawn, colliders out (nobody
-        // climbs a cannon), body anchor, placeholder zero pose, then
-        // the fit moves it out to your side. Nothing plays at spawn -
-        // the beam waits on A.
+        // climbs a cannon). Then the POSE - planted on the ground
+        // ahead of you, world-side with no anchor command at all, so
+        // it stands and STAYS. Nothing plays at spawn: the beam waits
+        // on A.
         GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, Bfg10kBundle, Bfg10kAsset, bfg10kAssetId);
         GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, bfg10kAssetId);
-        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, bfg10kAssetId, Bfg10kAnchor,
-                PhotonNetwork.LocalPlayer.ActorNumber);
-        GTConsole.ExecuteCommand("asset-setlocalposition", ReceiverGroup.All, bfg10kAssetId, Vector3.zero);
-        GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.All, bfg10kAssetId,
-                Quaternion.identity);
 
-        NotifiLib.SendNotification("BFG 10000 standing by. Press A: ten seconds charging, then it fires itself at every RIFTIX player.");
+        if (Bfg10kPlantPose())
+        {
+            GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, bfg10kAssetId, bfg10kPlacedPos);
+            GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, bfg10kAssetId, bfg10kPlacedRot);
+        }
+
+        NotifiLib.SendNotification("BFG 10000 standing on the ground ahead. Press A: ten seconds charging, then it fires itself at every RIFTIX player.");
 
         // Seed the A edge from whatever the button is doing right now,
         // so a button held over from the spawn press cannot read as a
@@ -11448,12 +11468,14 @@ public abstract class ConsoleAssetPages
         DestroyAsset(bfg10kAssetId);
 
         bfg10kAssetId = -1;
+        bfg10kPlaced   = false;
         DropBfg10kFX();
     }
 
     // Anyone still downloading the bundle when the spawn burst went out
-    // drops the follow-ups, so re-anchor twelve seconds later and fit
-    // again - the BFG 9000's resend, verbatim.
+    // drops the follow-ups, so re-send the pose twelve seconds later -
+    // the BFG 9000's resend, with the plant standing in for its
+    // re-anchor.
     private static IEnumerator ResendBfg10k()
     {
         int id = bfg10kAssetId;
@@ -11464,16 +11486,56 @@ public abstract class ConsoleAssetPages
             yield break;
 
         GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, id);
-        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, id, Bfg10kAnchor,
-                PhotonNetwork.LocalPlayer.ActorNumber);
         CoroutineManager.Instance.StartCoroutine(FitBfg10k());
     }
 
-    // Beside you at chest height: the side offset is body space (it
-    // turns with you), the height is measured off your own head so it
-    // lands the same whether the body root sits at your chest or your
-    // feet - the one measurement no anchor slot hands you. World to
-    // body-local, then the command, the cowboy hat's fit verbatim.
+    // Plant it: the ground under a point Bfg10kAhead metres ahead of
+    // your head, the base lifted half the model's height onto that hit
+    // (the pivot is the bounds centre, so without the lift half the
+    // gun would stand underground), barrel turned away from you. The
+    // downward ray is Console's step check's shape - five up,
+    // fourteen down - with the floor under your own feet as the
+    // fallback for the day it is spawned over a void. The result is
+    // remembered: every later send replants the SAME pose rather than
+    // chasing you around the room.
+    private static bool Bfg10kPlantPose()
+    {
+        VRRig localRig = VRRig.LocalRig;
+
+        if (localRig == null || localRig.headMesh == null)
+            return false;
+
+        Transform head = localRig.headMesh.transform;
+
+        Vector3 forward = head.forward;
+        forward.y = 0f;
+
+        if (forward.sqrMagnitude < 0.0001f)
+            forward = Vector3.forward;
+
+        forward.Normalize();
+
+        Vector3 probe = head.position + forward * Bfg10kAhead;
+
+        float groundY;
+
+        if (Physics.Raycast(probe + Vector3.up * 5f, Vector3.down, out RaycastHit ground, 14f))
+            groundY = ground.point.y;
+        else if (Physics.Raycast(head.position + Vector3.up * 5f, Vector3.down, out RaycastHit own, 14f))
+            groundY = own.point.y;
+        else
+            groundY = head.position.y - 1.6f;
+
+        bfg10kPlaced    = true;
+        bfg10kPlacedPos = new Vector3(probe.x, groundY + Bfg10kHalfHigh, probe.z);
+        bfg10kPlacedRot = Quaternion.LookRotation(forward);
+
+        return true;
+    }
+
+    // Wait out the bundle, then hand the gun its pose: the remembered
+    // plant if there is one (the resend path - same spot as before),
+    // a fresh plant if the spawn-time one never ran (no rig yet).
     private static IEnumerator FitBfg10k()
     {
         int assetId = bfg10kAssetId;
@@ -11489,27 +11551,18 @@ public abstract class ConsoleAssetPages
         yield return null;
         yield return null;
 
-        VRRig localRig = VRRig.LocalRig;
-
-        if (localRig == null || localRig.headMesh == null || localRig.bodyTransform == null)
+        if (!bfg10kPlaced && !Bfg10kPlantPose())
             yield break;
 
-        Transform head = localRig.headMesh.transform;
-        Transform body = localRig.bodyTransform;
-
-        Vector3 world = head.position + Vector3.down * 0.35f +
-                        body.right * Bfg10kSideOffset.x +
-                        body.forward * Bfg10kSideOffset.z;
-        Vector3 local = body.InverseTransformPoint(world);
-
-        GTConsole.ExecuteCommand("asset-setlocalposition", ReceiverGroup.All, assetId, local);
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, assetId, bfg10kPlacedPos);
+        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, assetId, bfg10kPlacedRot);
     }
 
     // One line from Console's Update: the A edge starts a charge, the
     // orb swells with the clock, and ten seconds flat the gun fires
     // itself - the BFG 9000's tick shape with a slower trigger on the
-    // end. Nothing here re-poses the gun (the body anchor owns that);
-    // the beam coroutines own their own geometry.
+    // end. Nothing here re-poses the gun (it stands where it was
+    // planted); the beam coroutines own their own geometry.
     public static void Bfg10kTick()
     {
         if (bfg10kAssetId < 0)
@@ -11564,8 +11617,8 @@ public abstract class ConsoleAssetPages
     }
 
     // A pressed: the charge begins. The orb is born on the muzzle
-    // child so it rides the gun wherever the body takes it, and the
-    // hand buzzes once so the start is felt as well as seen.
+    // child so it swells right at the standing gun's aperture, and
+    // the hand buzzes once so the start is felt as well as seen.
     private static void Bfg10kStartCharge()
     {
         Transform gun = GTConsole.ConsoleAssets[bfg10kAssetId].AssetObject.transform;
@@ -11619,9 +11672,9 @@ public abstract class ConsoleAssetPages
         NotifiLib.SendNotification("BFG 10000 charging... it fires itself in ten seconds.");
     }
 
-    // The orb over the ten seconds: swells from a bead past half a
-    // metre, lights harder as it goes, and pulses faster near the end
-    // so the last seconds read as "about to go".
+    // The orb over the ten seconds: swells from a bead past
+    // three-quarters of a metre, lights harder as it goes, and pulses
+    // faster near the end so the last seconds read as "about to go".
     private static void Bfg10kGrowOrb(float t)
     {
         if (bfg10kOrb == null)
