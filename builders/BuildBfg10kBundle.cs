@@ -6,17 +6,21 @@ using UnityEngine;
 
 // Builds bundles/riftix_bfg10k: the BFG 10000 from DOOM Eternal, the
 // big brother of riftix_bfg. The pack (Assets/bfg10k) ships one OBJ
-// with fifteen usemtl groups and an albedo per group - no normals, the
-// emission maps are black placeholders - so the build rebuilds every
-// group as URP Lit on its own albedo and lights the two energy
-// materials (Light, the core) green, because that glow is what the
-// plugin's charge ramps against. The model is normalised to life size
-// with its MIDDLE on the wrapper origin and the muzzle down +Z: Console
-// parents the wrapper to the body anchor and sets a local offset, so
-// the pivot has to be the middle of the gun rather than a grip, and the
-// beam code finds the muzzle through the Muzzle child instead of
-// guessing. A Sound child carries the BFG 9000's baked blast so
-// asset-playsound has a clip on the fire.
+// with fifteen usemtl groups, an albedo per group and a full PBR
+// sidecar set (normal, metallic, roughness, AO), with black
+// placeholder emission maps - so the build rebuilds every group as
+// URP Lit on its own albedo and sidecars, glows only the core slot
+// ("light") green, and keeps the barrel SLEEVE dark: the inside of
+// the gun reads as a black ribbed tunnel with the glowing core face
+// deep at the end of it, washed green by a CoreGlow point light hung
+// just in front of that face. The model is normalised to life size
+// with the MIDDLE of its bounds on the wrapper origin and the muzzle
+// down +Z - but the bounds centre is dragged sideways by the base
+// group's ground debris, so the Muzzle empty is placed on the
+// barrel's true axis read off the tube group in the file, and the
+// charge orb, the beams and the flash hang off the mouth of the
+// barrel rather than off the origin. A Sound child carries the BFG
+// 9000's baked blast so asset-playsound has a clip on the fire.
 public static class BuildBfg10kBundle
 {
     const string PackRoot   = "Assets/bfg10k";
@@ -446,6 +450,81 @@ public static class BuildBfg10kBundle
         return map;
     }
 
+    // Per-group vertex bounds straight off the OBJ faces, in the
+    // file's own units. The finished frame cannot come off the
+    // model's bounds alone - the base group drags ground debris
+    // along and shoves the centre sideways - so the barrel's true
+    // axis (the tube group's centre) and the core's front face are
+    // read off the file here and pushed through the instance's
+    // transform in BuildPrefab, which is the same scale + rotation
+    // + centring the mesh itself goes through.
+    static Dictionary<string, Bounds> GroupBounds(string objPath)
+    {
+        Dictionary<string, Bounds> map = new();
+        List<Vector3> verts         = new();
+        string group                = string.Empty;
+
+        foreach (string line in File.ReadAllLines(objPath))
+        {
+            if (line.StartsWith("v "))
+            {
+                // "v  -0.0828 -304.7960 -418.3319" - the file double
+                // spaces after the tag, so the coordinates start at
+                // index 2, not 1.
+                string[] p = line.Split(' ');
+
+                if (p.Length > 4 &&
+                    float.TryParse(p[2], System.Globalization.NumberStyles.Float,
+                                   System.Globalization.CultureInfo.InvariantCulture, out float x) &&
+                    float.TryParse(p[3], System.Globalization.NumberStyles.Float,
+                                   System.Globalization.CultureInfo.InvariantCulture, out float y) &&
+                    float.TryParse(p[4], System.Globalization.NumberStyles.Float,
+                                   System.Globalization.CultureInfo.InvariantCulture, out float z))
+                {
+                    verts.Add(new Vector3(x, y, z));
+                }
+                else
+                {
+                    verts.Add(Vector3.zero);
+                }
+            }
+            else if (line.StartsWith("g "))
+            {
+                group = NormalizeKey(line.Substring(2).Trim());
+            }
+            else if (line.StartsWith("f ") && group.Length > 0)
+            {
+                foreach (string tok in line.Substring(2).Trim().Split(' '))
+                {
+                    string head = tok.Split('/')[0];
+
+                    if (head.Length == 0 || !int.TryParse(head, out int idx))
+                        continue;
+
+                    // Negative indices count back from the end.
+                    idx = idx < 0 ? verts.Count + idx : idx - 1;
+
+                    if (idx < 0 || idx >= verts.Count)
+                        continue;
+
+                    Vector3 v = verts[idx];
+
+                    if (map.TryGetValue(group, out Bounds b))
+                    {
+                        b.Encapsulate(v);
+                        map[group] = b;
+                    }
+                    else
+                    {
+                        map[group] = new Bounds(v, Vector3.zero);
+                    }
+                }
+            }
+        }
+
+        return map;
+    }
+
     // Slot name to texture file, down whichever road the importer
     // named the slot: straight material name, "<group>Mat" through the
     // file's own pairing, or the group name itself. Null means the
@@ -476,13 +555,17 @@ public static class BuildBfg10kBundle
         return albedos.TryGetValue(groupKey, out string asGroup) ? asGroup : null;
     }
 
-    // The two energy materials glow green in the finished gun: the
+    // The core slot ("light") glows green in the finished gun: the
     // pack's emission maps are black placeholders, so the glow is a
-    // constant colour on Light and the core material - the same green
-    // the charge orb and the beam use, so the gun, the charge and the
-    // shot read as one light source.
-    static bool IsEnergyKey(string key) =>
-            key.Contains("light") || key.Contains("core");
+    // constant colour - the same green the charge orb and the beam
+    // use, so the gun, the charge and the shot read as one light
+    // source. The barrel SLEEVE's key also contains "core"
+    // ("bfg10000coremetal" - the sleeve is modelled under the core's
+    // material name) but it must NOT glow: a green flood down the
+    // whole tunnel washed the inside flat. The inside is a dark
+    // ribbed tunnel with the glowing core face deep at the end of
+    // it, so only the exact "light" slot is emissive.
+    static bool IsEnergyKey(string key) => key == "light";
 
     static Material BuildLit(string key, string texturePath, string pbrBase,
                              Dictionary<string, Material> built)
@@ -638,6 +721,30 @@ public static class BuildBfg10kBundle
                   " scale=" + k + " post.min=" + post.min.ToString("F3") +
                   " post.max=" + post.max.ToString("F3"));
 
+        // Where the barrel actually runs: the tube group's centre
+        // pushed through the instance's transform (the same scale +
+        // rotation + centring the mesh just went through). The root
+        // sits on the WHOLE model's bounds centre, which the base
+        // group's ground debris drags sideways and down, so the
+        // barrel axis is NOT the origin - the Muzzle empty and the
+        // core glow follow the tube instead.
+        Dictionary<string, Bounds> groups = GroupBounds(ObjPath);
+        bool hasTube = groups.TryGetValue("bfg10000interiormetal", out Bounds tube);
+
+        if (!hasTube)
+            Debug.LogError("BFG10K: barrel tube group missing from the OBJ");
+
+        Vector3 mouth = new Vector3(0f, 0f, post.size.z * 0.5f);
+
+        if (hasTube)
+        {
+            Vector3 tubeAxis = inst.transform.TransformPoint(tube.center);
+            mouth.x = tubeAxis.x;
+            mouth.y = tubeAxis.y;
+        }
+
+        Debug.Log("BFG10K mouth=" + mouth.ToString("F3"));
+
         GameObject root = new GameObject("Bfg10kRiftix");
         inst.transform.SetParent(root.transform, true);
 
@@ -645,10 +752,12 @@ public static class BuildBfg10kBundle
 
         // The muzzle tip, as an empty the plugin can find: the beam
         // and the charge orb hang off it instead of guessing half the
-        // bounds along +Z.
+        // bounds along +Z - and it sits ON THE BARREL AXIS (x/y from
+        // the tube group above), not on the bounds centre, so the
+        // orb swells out of the opening instead of under it.
         GameObject muzzle = new GameObject("Muzzle");
         muzzle.transform.SetParent(root.transform, false);
-        muzzle.transform.localPosition = new Vector3(0f, 0f, post.size.z * 0.5f);
+        muzzle.transform.localPosition = mouth;
 
         // The blast rides a direct child so Console's asset-playsound
         // (Find("Sound")) finds it without a path.
@@ -668,6 +777,35 @@ public static class BuildBfg10kBundle
 
         if (source.clip == null)
             Debug.LogError("BFG10K: blast clip missing at " + AudioPath);
+
+        // The core's face, deep in the tube: a green point light
+        // just in front of it. The emissive core colours its own
+        // surfaces but lights nothing around it - this is what washes
+        // the ribs green down the tunnel, falloff keeping the pool
+        // inside the barrel instead of on the ground under the gun.
+        if (hasTube && groups.TryGetValue("bfg10000coremetal", out Bounds core))
+        {
+            Vector3 face = inst.transform.TransformPoint(
+                new Vector3(tube.center.x, tube.center.y, core.max.z + 40f));
+
+            GameObject glow = new GameObject("CoreGlow");
+            glow.transform.SetParent(root.transform, false);
+            glow.transform.localPosition = face;
+
+            Light lamp      = glow.AddComponent<Light>();
+            lamp.type       = LightType.Point;
+            lamp.color      = new Color(0.32f, 1f, 0.42f);
+            lamp.range      = 7f;
+            lamp.intensity  = 4f;
+            lamp.shadows    = LightShadows.None;
+
+            Debug.Log("BFG10K core glow at " + face.ToString("F3") +
+                      " (core front z=" + core.max.z.ToString("F1") + " file units)");
+        }
+        else
+        {
+            Debug.LogError("BFG10K: core group missing - no inner glow built");
+        }
 
         PrefabUtility.SaveAsPrefabAsset(root, PrefabPath);
         Object.DestroyImmediate(root);
@@ -810,28 +948,40 @@ public static class BuildBfg10kBundle
         {
             GameObject inst = Object.Instantiate(prefab);
 
-            // Middle of the gun on the origin (white) and the muzzle
-            // tip (yellow): together they show where the pivot sits
-            // and which end the beam leaves from. Marker radius scales
-            // with the model or the fifteen metre build hides them.
+            // Middle of the gun on the origin (white) and the mouth
+            // of the barrel (yellow): together they show where the
+            // pivot sits and which end the beam leaves from - the
+            // yellow one follows the Muzzle empty, which sits on the
+            // barrel axis rather than the bounds centre. Marker
+            // radius scales with the model or the fifteen metre
+            // build hides them.
             float shot = ModelLength / 1.5f;
 
-            Marker(inst.transform, Vector3.zero,                                  new Color(0.95f, 0.95f, 0.95f), 0.05f * shot);
-            Marker(inst.transform, new Vector3(0f, 0f, ModelLength * 0.5f),       new Color(1f, 0.9f, 0.2f),       0.05f * shot);
+            Transform mouthT = inst.transform.Find("Muzzle");
+            Vector3 mouthAt = mouthT != null
+                                    ? mouthT.localPosition
+                                    : new Vector3(0f, 0f, ModelLength * 0.5f);
+
+            Marker(inst.transform, Vector3.zero,    new Color(0.95f, 0.95f, 0.95f), 0.05f * shot);
+            Marker(inst.transform, mouthAt,         new Color(1f, 0.9f, 0.2f),       0.05f * shot);
 
             Bounds b = Measure(inst);
             Vector3 mid = b.center;
 
             // The shot offsets were tuned on the 1.5 m build; scale
-            // them with the model so the five metre gun still fits
-            // the frame instead of filling it edge to edge.
+            // them with the model so the fifteen metre gun still
+            // fits the frame instead of filling it edge to edge.
 
             Shoot(cam, rt, tex, "bfg10k_front", new Vector3(0f, 0f, b.max.z + 1.4f * shot),
                   new Vector3(0f, 0f, mid.z));
             Shoot(cam, rt, tex, "bfg10k_rear",  new Vector3(0f, 0f, b.min.z - 1.4f * shot),
                   new Vector3(0f, 0f, mid.z));
-            Shoot(cam, rt, tex, "bfg10k_muzzle", new Vector3(0f, 0f, b.max.z + 0.55f * shot),
-                  new Vector3(0f, 0f, mid.z));
+
+            // Down the barrel, aimed at the mouth itself: this is
+            // the shot that has to show the dark ribbed tunnel with
+            // the green core burning deep at the end of it.
+            Shoot(cam, rt, tex, "bfg10k_muzzle",
+                  new Vector3(mouthAt.x, mouthAt.y, b.max.z + 0.55f * shot), mouthAt);
             Shoot(cam, rt, tex, "bfg10k_backclose", new Vector3(0f, 0f, b.min.z - 0.55f * shot),
                   new Vector3(0f, 0f, mid.z));
             Shoot(cam, rt, tex, "bfg10k_side",  mid + Vector3.right * (1.8f * shot), mid);
@@ -909,6 +1059,7 @@ public static class BuildBfg10kBundle
         bool hasClip = source != null && source.clip != null;
 
         bool hasMuzzle = gun.transform.Find("Muzzle") != null;
+        bool hasGlow   = gun.transform.Find("CoreGlow") != null;
 
         // Every slot must carry a texture: a miss means the slot name
         // did not resolve to a file and that part renders grey. The
@@ -947,6 +1098,7 @@ public static class BuildBfg10kBundle
                   " sound=" + (sound != null) +
                   " clip=" + hasClip +
                   " muzzle=" + hasMuzzle +
+                  " glow=" + hasGlow +
                   " slots=" + slots +
                   " textured=" + textured +
                   " normals=" + bumped +
@@ -954,6 +1106,6 @@ public static class BuildBfg10kBundle
                   " ao=" + occluded);
 
         bundle.Unload(true);
-        return hasClip && hasMuzzle && slots > 0 && slots == textured;
+        return hasClip && hasMuzzle && hasGlow && slots > 0 && slots == textured;
     }
 }
