@@ -38,11 +38,11 @@ public static class BuildBfg10kBundle
 
     // Life size, metres: the long axis (the barrel line) end to end.
     // The BFG 9000 fits a palm at 0.9 m; this one is the game's
-    // ORBITAL cannon stood up on the ground in front of you - fifteen
-    // metres of barrel, about eight metres to the top of its base,
-    // several times a player's height (chosen big: it will brush
+    // ORBITAL cannon stood up on the ground in front of you - thirty
+    // metres of barrel, about sixteen metres to the top of its base,
+    // dwarfing everything in the room (chosen biggest: it will brush
     // indoor ceilings and that is the point).
-    const float ModelLength = 15f;
+    const float ModelLength = 30f;
 
     // +1 if the muzzle points toward the +Z end of the long axis, -1
     // if it points back. Set off the side preview: the loader groups
@@ -783,6 +783,10 @@ public static class BuildBfg10kBundle
         // surfaces but lights nothing around it - this is what washes
         // the ribs green down the tunnel, falloff keeping the pool
         // inside the barrel instead of on the ground under the gun.
+        // Range and intensity DOUBLE with the build: the tunnel is
+        // twice as long at thirty metres, and inverse square wants
+        // four times the candle for the same wash at twice the
+        // distance - twelve sits between the two on purpose.
         if (hasTube && groups.TryGetValue("bfg10000coremetal", out Bounds core))
         {
             Vector3 face = inst.transform.TransformPoint(
@@ -795,8 +799,8 @@ public static class BuildBfg10kBundle
             Light lamp      = glow.AddComponent<Light>();
             lamp.type       = LightType.Point;
             lamp.color      = new Color(0.32f, 1f, 0.42f);
-            lamp.range      = 7f;
-            lamp.intensity  = 4f;
+            lamp.range      = 14f;
+            lamp.intensity  = 12f;
             lamp.shadows    = LightShadows.None;
 
             Debug.Log("BFG10K core glow at " + face.ToString("F3") +
@@ -805,6 +809,24 @@ public static class BuildBfg10kBundle
         else
         {
             Debug.LogError("BFG10K: core group missing - no inner glow built");
+        }
+
+        // The turret's yaw line: the rotor group's centre pushed
+        // through the instance's transform like the mouth. Console
+        // yaws the gun about THIS line when the right thumbstick
+        // aims it - the root sits on the bounds centre, a couple of
+        // metres off the rotor axis at this size, so aiming slides
+        // the root against the turn to keep the turret's foot
+        // planted while the barrel sweeps around it.
+        if (groups.TryGetValue("bfg10000rotorrec", out Bounds rotor))
+        {
+            GameObject pivot = new GameObject("Pivot");
+            pivot.transform.SetParent(root.transform, false);
+            pivot.transform.localPosition = inst.transform.TransformPoint(rotor.center);
+        }
+        else
+        {
+            Debug.LogError("BFG10K: rotor group missing - no aim pivot");
         }
 
         PrefabUtility.SaveAsPrefabAsset(root, PrefabPath);
@@ -1060,6 +1082,7 @@ public static class BuildBfg10kBundle
 
         bool hasMuzzle = gun.transform.Find("Muzzle") != null;
         bool hasGlow   = gun.transform.Find("CoreGlow") != null;
+        bool hasPivot  = gun.transform.Find("Pivot") != null;
 
         // Every slot must carry a texture: a miss means the slot name
         // did not resolve to a file and that part renders grey. The
@@ -1099,6 +1122,7 @@ public static class BuildBfg10kBundle
                   " clip=" + hasClip +
                   " muzzle=" + hasMuzzle +
                   " glow=" + hasGlow +
+                  " pivot=" + hasPivot +
                   " slots=" + slots +
                   " textured=" + textured +
                   " normals=" + bumped +
@@ -1106,6 +1130,6 @@ public static class BuildBfg10kBundle
                   " ao=" + occluded);
 
         bundle.Unload(true);
-        return hasClip && hasMuzzle && hasGlow && slots > 0 && slots == textured;
+        return hasClip && hasMuzzle && hasGlow && hasPivot && slots > 0 && slots == textured;
     }
 }

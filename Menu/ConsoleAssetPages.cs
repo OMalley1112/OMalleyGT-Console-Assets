@@ -1,6 +1,7 @@
 ﻿using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using BepInEx;
 using GorillaLocomotion;
 using GorillaTag.Gravity;
 using Photon.Pun;
@@ -11315,20 +11316,24 @@ public abstract class ConsoleAssetPages
     // 6000.2.9f1 bundle project and committed under bundles/riftix_bfg10k.
     // It does NOT ride a hand or your body: it is placed WORLD-side and
     // STANDS ON THE GROUND in front of you like the game's cannon -
-    // fifteen metres of barrel on its own base, several times a player's
-    // height - and stays there when you walk away. Press A (the right face button -
-    // while the gun is up, A is taken off the menu and B still opens it)
-    // and it charges for ten seconds - a green orb at the muzzle swells
-    // and lights the gun green the whole time - then fires ITSELF, no
-    // second press: flash, baked blast, plasma burst at the muzzle, and
-    // one thick green beam per RIFTIX player in the room - the players
-    // publishing the riftix property, i.e. the ones on your menu, never a
-    // normal player - each beam STICKING to its target for as long as it
-    // burns. The beam does NOTHING to the target: no damage, no shove, no
-    // kill - it lights them up and that is the whole trick (same policy
-    // as every kill effect on this page: local FX only). Admin-gated like
-    // the rest of the page: CanSpawn at spawn time plus LocalAdminAccess
-    // inside the tick.
+    // thirty metres of barrel on its own base, dwarfing everything in
+    // the room - and stays there when you walk away. The RIGHT STICK
+    // turns it: holding sideways yaws the turret about its rotor line
+    // so you can aim the barrel anywhere, base planted. Press A (the
+    // right face button - while the gun is up, A is taken off the menu
+    // and B still opens it) and it charges for ten seconds - a green
+    // orb at the muzzle swells and lights the gun green the whole time
+    // - then fires ITSELF, no second press: flash, baked blast, plasma
+    // burst at the muzzle, and one thick green beam per RIFTIX player
+    // in the room - the players publishing the riftix property, i.e.
+    // the ones on your menu, never a normal player - each beam
+    // STICKING to its target for as long as it burns. On PC, keyboard
+    // M skips the charge and fires the blast right now. The beam does
+    // NOTHING to the target: no damage, no shove, no kill - it lights
+    // them up and that is the whole trick (same policy as every kill
+    // effect on this page: local FX only). Admin-gated like the rest
+    // of the page: CanSpawn at spawn time plus LocalAdminAccess inside
+    // the tick.
     // ---------------------------------------------------------------------
 
     private const string Bfg10kBundle = "riftix_bfg10k";
@@ -11345,7 +11350,7 @@ public abstract class ConsoleAssetPages
     // ray finds instead of burying the gun to its middle. Ahead is
     // measured to the gun's CENTRE: half a barrel plus a metre of
     // clearance keeps your own collider out of its rear plate.
-    private const float Bfg10kLength   = 15f;
+    private const float Bfg10kLength   = 30f;
     private const float Bfg10kHalfLen  = Bfg10kLength * 0.5f;
     private const float Bfg10kHalfHigh = Bfg10kLength * 0.2647f;
     private const float Bfg10kAhead    = Bfg10kHalfLen + 1.2f;
@@ -11354,26 +11359,46 @@ public abstract class ConsoleAssetPages
     // self-fire, each lock-on beam burning 1.6 s behind the player it
     // follows, and the star line's widths - wider than the BFG 9000's
     // zap because this one is the show, and scaled for a cannon whose
-    // muzzle sits fifteen metres out.
+    // muzzle sits sixteen metres out.
     private const float Bfg10kChargeTime = 10f;
     private const float Bfg10kBeamLife    = 1.6f;
-    private const float Bfg10kBeamGlow    = 0.55f;
-    private const float Bfg10kBeamCore    = 0.18f;
+    private const float Bfg10kBeamGlow    = 1.10f;
+    private const float Bfg10kBeamCore    = 0.36f;
 
-    // The charge orb: born at the muzzle, swells from a bead past two
-    // metres over the ten seconds - sized for the fifteen metre gun,
-    // and readable from where you watch it fifteen metres back.
-    private const float Bfg10kOrbMin = 0.30f;
-    private const float Bfg10kOrbMax = 2.40f;
+    // The charge orb: born at the muzzle, swells from a bead past
+    // five metres over the ten seconds - sized for the thirty metre
+    // gun, and readable from where you watch it sixteen metres back.
+    private const float Bfg10kOrbMin = 0.60f;
+    private const float Bfg10kOrbMax = 4.80f;
 
     // Fallback muzzle when the built prefab's Muzzle child is missing:
-    // half the builder's 15 m along the body, where the tip lands.
+    // half the builder's 30 m along the body, where the tip lands.
     private const float Bfg10kMuzzleFallback = Bfg10kHalfLen;
 
     private static int   bfg10kAssetId = -1;
     private static bool  bfg10kAWasDown;
     private static bool  bfg10kCharging;
     private static float bfg10kChargeStart;
+
+    // Joystick aim: the RIGHT stick yaws the standing gun about its
+    // turret line (the prefab's Pivot child, on the rotor group's
+    // centre). The root pivot is the model's bounds centre - a couple
+    // of metres off the rotor axis at thirty metres long - so the
+    // root slides AGAINST the turn: the turret's foot stays planted
+    // while the barrel sweeps around it. Pose sends are throttled to
+    // one every 0.15 s; the remembered pose takes every change, so
+    // the twelve second resend and Console's late-join sync both see
+    // the aim as it stands.
+    private const float Bfg10kAimSpeed   = 100f;  // degrees per second at full throw
+    private const float Bfg10kAimDead    = 0.15f; // stick centre band
+    private const float Bfg10kAimSendGap = 0.15f; // seconds between pose sends
+
+    private static bool    bfg10kAimSet;
+    private static Vector2 bfg10kAimAxis;   // world xz of the turret line
+    private static Vector2 bfg10kAimPivot;  // root-local xz of that line
+    private static float   bfg10kYaw;
+    private static bool    bfg10kAimDirty;
+    private static float   bfg10kAimSentAt;
 
     // The pose it was planted with. Computed ONCE at spawn (or the
     // first moment the bundle lands) and remembered, so the twelve
@@ -11428,6 +11453,8 @@ public abstract class ConsoleAssetPages
 
         bfg10kAssetId = GTConsole.GetFreeAssetID();
         bfg10kPlaced   = false;
+        bfg10kAimSet   = false;
+        bfg10kAimDirty = false;
 
         // Same run as the BFG 9000: spawn, colliders out (nobody
         // climbs a cannon). Then the POSE - planted on the ground
@@ -11443,7 +11470,7 @@ public abstract class ConsoleAssetPages
             GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, bfg10kAssetId, bfg10kPlacedRot);
         }
 
-        NotifiLib.SendNotification("BFG 10000 standing on the ground ahead. Press A: ten seconds charging, then it fires itself at every RIFTIX player.");
+        NotifiLib.SendNotification("BFG 10000 standing on the ground ahead - the right stick turns it to aim. Press A: ten seconds charging, then it fires itself at every RIFTIX player. (PC: M fires it now.)");
 
         // Seed the A edge from whatever the button is doing right now,
         // so a button held over from the spawn press cannot read as a
@@ -11470,6 +11497,8 @@ public abstract class ConsoleAssetPages
 
         bfg10kAssetId = -1;
         bfg10kPlaced   = false;
+        bfg10kAimSet   = false;
+        bfg10kAimDirty = false;
         DropBfg10kFX();
     }
 
@@ -11531,6 +11560,11 @@ public abstract class ConsoleAssetPages
         bfg10kPlacedPos = new Vector3(probe.x, groundY + Bfg10kHalfHigh, probe.z);
         bfg10kPlacedRot = Quaternion.LookRotation(forward);
 
+        // Fresh plant: the aim capture (turret line in world space)
+        // belongs to the OLD pose - recapture on the next throw.
+        bfg10kAimSet  = false;
+        bfg10kAimDirty = false;
+
         return true;
     }
 
@@ -11559,11 +11593,12 @@ public abstract class ConsoleAssetPages
         GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, assetId, bfg10kPlacedRot);
     }
 
-    // One line from Console's Update: the A edge starts a charge, the
-    // orb swells with the clock, and ten seconds flat the gun fires
-    // itself - the BFG 9000's tick shape with a slower trigger on the
-    // end. Nothing here re-poses the gun (it stands where it was
-    // planted); the beam coroutines own their own geometry.
+    // One line from Console's Update: the right stick re-aims the
+    // standing gun, keyboard M fires the blast on the spot (the PC
+    // test trigger), the A edge starts a charge, the orb swells with
+    // the clock, and ten seconds flat the gun fires itself - the
+    // BFG 9000's tick shape with a slower trigger on the end. The
+    // beam coroutines own their own geometry.
     public static void Bfg10kTick()
     {
         if (bfg10kAssetId < 0)
@@ -11600,6 +11635,20 @@ public abstract class ConsoleAssetPages
             return;
         }
 
+        // PC test trigger: keyboard M fires the blast right now - the
+        // same path A's ten seconds reaches, without the wait. It
+        // drops any live charge itself, so M works mid-charge too.
+        if (UnityInput.Current.GetKeyDown(KeyCode.M))
+        {
+            Bfg10kFire();
+            return;
+        }
+
+        // Right stick turns the turret to aim - a no-op with the
+        // stick in its centre band, so the charge logic below is
+        // untouched either way.
+        Bfg10kAimTick();
+
         if (!bfg10kCharging)
         {
             if (fresh)
@@ -11615,6 +11664,86 @@ public abstract class ConsoleAssetPages
         // Auto-fire: no second press, ten seconds flat.
         if (t >= 1f)
             Bfg10kFire();
+    }
+
+    // The right stick turns the gun. The first throw after a
+    // (re)plant captures the turret line - the prefab's Pivot child
+    // names it in root-local space, the remembered pose puts it in
+    // the world - and from then on every frame advances the yaw,
+    // slides the root so that line stays put (the base never
+    // shuffles), applies the pose locally for instant feedback, and
+    // flushes it to the room on the throttle. Releasing the stick
+    // flushes whatever the throttle held back so the room settles on
+    // the exact final aim.
+    private static void Bfg10kAimTick()
+    {
+        float x;
+
+        try
+        {
+            x = ControllerInputPoller.instance.rightControllerPrimary2DAxis.x;
+        }
+        catch
+        {
+            x = 0f;
+        }
+
+        if (Mathf.Abs(x) < Bfg10kAimDead)
+        {
+            if (bfg10kAimDirty && Time.time - bfg10kAimSentAt >= Bfg10kAimSendGap)
+                SendBfg10kPose();
+
+            return;
+        }
+
+        Transform gun = GTConsole.ConsoleAssets[bfg10kAssetId].AssetObject.transform;
+
+        if (!bfg10kAimSet)
+        {
+            Transform pivot = gun.Find("Pivot");
+
+            bfg10kAimPivot = pivot != null
+                    ? new Vector2(pivot.localPosition.x, pivot.localPosition.z)
+                    : Vector2.zero;
+
+            bfg10kYaw = bfg10kPlacedRot.eulerAngles.y;
+
+            bfg10kAimAxis = new Vector2(bfg10kPlacedPos.x, bfg10kPlacedPos.z) +
+                            Bfg10kRot2(bfg10kYaw, bfg10kAimPivot);
+
+            bfg10kAimSet = true;
+        }
+
+        bfg10kYaw = Mathf.Repeat(bfg10kYaw + x * Bfg10kAimSpeed * Time.deltaTime, 360f);
+
+        Quaternion rot  = Quaternion.Euler(0f, bfg10kYaw, 0f);
+        Vector2    slide = bfg10kAimAxis - Bfg10kRot2(bfg10kYaw, bfg10kAimPivot);
+
+        bfg10kPlacedPos.x = slide.x;
+        bfg10kPlacedPos.z = slide.y;
+        bfg10kPlacedRot   = rot;
+        bfg10kAimDirty    = true;
+
+        gun.SetPositionAndRotation(bfg10kPlacedPos, rot);
+
+        if (Time.time - bfg10kAimSentAt >= Bfg10kAimSendGap)
+            SendBfg10kPose();
+    }
+
+    private static void SendBfg10kPose()
+    {
+        bfg10kAimSentAt = Time.time;
+        bfg10kAimDirty  = false;
+
+        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, bfg10kAssetId, bfg10kPlacedPos);
+        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, bfg10kAssetId, bfg10kPlacedRot);
+    }
+
+    // Yaw as a 2D turn on xz - the slide's arithmetic.
+    private static Vector2 Bfg10kRot2(float yaw, Vector2 v)
+    {
+        Vector3 r = Quaternion.Euler(0f, yaw, 0f) * new Vector3(v.x, 0f, v.y);
+        return new Vector2(r.x, r.z);
     }
 
     // A pressed: the charge begins. The orb is born on the muzzle
@@ -11673,7 +11802,7 @@ public abstract class ConsoleAssetPages
         NotifiLib.SendNotification("BFG 10000 charging... it fires itself in ten seconds.");
     }
 
-    // The orb over the ten seconds: swells from a bead past two
+    // The orb over the ten seconds: swells from a bead past five
     // metres, lights harder as it goes, and pulses faster near the
     // end so the last seconds read as "about to go".
     private static void Bfg10kGrowOrb(float t)
@@ -11689,8 +11818,8 @@ public abstract class ConsoleAssetPages
 
         if (bfg10kOrbLight != null)
         {
-            bfg10kOrbLight.intensity = Mathf.Lerp(0.8f, 7f, k);
-            bfg10kOrbLight.range     = Mathf.Lerp(1.5f, 10f, k);
+            bfg10kOrbLight.intensity = Mathf.Lerp(0.8f, 9f, k);
+            bfg10kOrbLight.range     = Mathf.Lerp(3f, 18f, k);
         }
     }
 
@@ -11732,14 +11861,14 @@ public abstract class ConsoleAssetPages
                                  ? muzzleChild.position
                                  : gun.TransformPoint(0f, 0f, Bfg10kMuzzleFallback);
 
-        // Flash and burst scaled for the fifteen metre muzzle: wider
+        // Flash and burst scaled for the thirty metre muzzle: wider
         // reach, bigger plasma grit, so the shot still reads from
         // where you stand behind the gun.
-        SsgFlashAt(muzzle, 26f, 34f, 0.16f, new Color(0.4f, 1f, 0.45f));
+        SsgFlashAt(muzzle, 40f, 48f, 0.18f, new Color(0.4f, 1f, 0.45f));
 
-        BfgParticleCloud(muzzle, 34, new Color(0.55f, 1f, 0.5f, 0.9f),
-                new ParticleSystem.MinMaxCurve(3f, 8f),
-                new ParticleSystem.MinMaxCurve(0.12f, 0.32f), 0.5f, 0.5f, false);
+        BfgParticleCloud(muzzle, 44, new Color(0.55f, 1f, 0.5f, 0.9f),
+                new ParticleSystem.MinMaxCurve(6f, 16f),
+                new ParticleSystem.MinMaxCurve(0.24f, 0.64f), 0.5f, 0.5f, false);
 
         BfgBlastBurst(muzzle);
 
