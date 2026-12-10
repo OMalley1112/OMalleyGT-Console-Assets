@@ -8384,6 +8384,7 @@ public abstract class ConsoleAssetPages
         shieldTriggerWasHeld  = false;
         shieldSpinRunning     = false;
         shieldGripWasHeld     = false;
+        shieldRStartWasHeld   = false;
         shieldFlying          = false;
         shieldGrabbed         = false;
         shieldHandleRestKnown = false;
@@ -11371,10 +11372,26 @@ public abstract class ConsoleAssetPages
     // BindObject's anchor slots: 0 head, 1 left hand, 2 right hand, 3 body.
     private const int ShieldAnchor = 1;
 
+    // Where the fist lands on the shield: the middle of the VISIBLE
+    // brown bar in wrapper space, measured off the built prefab (the
+    // bronze-brown grip runs y -0.162..+0.083 below the black
+    // bracket). The wrapper origin sits at the bone line's middle
+    // instead, which parked the fist at the bar's top edge - not on
+    // the handle like the game.
+    private static readonly Vector3 ShieldGripLocal = new Vector3(0f, -0.04f, 0f);
+
+    // The starter T (the chainsaw pull-cord grip) on the shield's
+    // back, likewise measured: geometry box x 0.171..0.219,
+    // y -0.058..0.023, z -0.036..-0.010 - this is its middle. The
+    // RIGHT hand reaches it to start the saw.
+    private static readonly Vector3 ShieldStarterLocal =
+            new Vector3(0.195f, -0.017f, -0.023f);
+
     private static int  shieldAssetId = -1;
     private static bool shieldTriggerWasHeld;
     private static bool shieldSpinRunning;
     private static bool shieldGripWasHeld;
+    private static bool shieldRStartWasHeld;
 
     // Flight state for the throw: while this is up, ShieldThrow owns the
     // pose and the fit backs off. The epoch goes up on every spawn,
@@ -11463,6 +11480,7 @@ public abstract class ConsoleAssetPages
         shieldTriggerWasHeld = false;
         shieldSpinRunning     = false;
         shieldGripWasHeld     = false;
+        shieldRStartWasHeld   = false;
         shieldFlying          = false;
         shieldGrabbed         = false;
         shieldHandleRestKnown = false;
@@ -11487,6 +11505,7 @@ public abstract class ConsoleAssetPages
         shieldTriggerWasHeld = false;
         shieldSpinRunning     = false;
         shieldGripWasHeld     = false;
+        shieldRStartWasHeld   = false;
         shieldFlying          = false;
         shieldGrabbed         = false;
         shieldHandleRestKnown = false;
@@ -11514,11 +11533,17 @@ public abstract class ConsoleAssetPages
     {
         bool held;
         bool grip;
+        bool rHeld;
 
         try
         {
             held = ControllerInputPoller.TriggerFloat(XRNode.LeftHand) > 0.5f;
             grip = ControllerInputPoller.instance.leftControllerGripFloat > 0.5f;
+
+            // The OTHER hand: either button reads as a pull on the
+            // starter T, so a squeeze or a grab-pull both start it.
+            rHeld = ControllerInputPoller.TriggerFloat(XRNode.RightHand) > 0.5f ||
+                    ControllerInputPoller.instance.rightControllerGripFloat > 0.5f;
         }
         catch
         {
@@ -11533,6 +11558,9 @@ public abstract class ConsoleAssetPages
         bool gripReleased = !grip && shieldGripWasHeld;
         shieldGripWasHeld = grip;
 
+        bool rPressed = rHeld && !shieldRStartWasHeld;
+        shieldRStartWasHeld = rHeld;
+
         if (!Alive(shieldAssetId))
         {
             shieldSpinRunning = false;
@@ -11546,10 +11574,8 @@ public abstract class ConsoleAssetPages
         if (shieldFlying)
             return;
 
-        // Held and revving: the spinning disc grinds sparks off the
-        // wall it is pressed into, like the saw biting metal.
-        if (shieldSpinRunning)
-            ShieldWallSparks(shieldAssetId);
+        // No wall sparks: the grinding burst and its metallic tinge
+        // are off by request - the saw just spins.
 
         // Trigger edges first: a squeeze of grip and trigger in the
         // same frame must not eat the rev. The rev only rides the
@@ -11571,6 +11597,35 @@ public abstract class ConsoleAssetPages
                     ShieldAnimChild, "Idle");
             GTConsole.ExecuteCommand("asset-stopsound", ReceiverGroup.All, shieldAssetId,
                     ShieldSoundChild);
+        }
+
+        // The pull start: the shield rides the LEFT hand, the RIGHT
+        // hand reaches for the starter T on the shield's back - the
+        // chainsaw cord grip - and pulls. Right trigger or grip within
+        // a hand's reach of it toggles the saw, latched like a real
+        // one: one pull starts it, the next stops it. The left
+        // trigger keeps working as hold-to-run underneath.
+        if (shieldGrabbed && rPressed && HamburburData.LocalAdminAccess &&
+            ShieldRightHandNearStarter())
+        {
+            if (shieldSpinRunning)
+            {
+                shieldSpinRunning = false;
+
+                GTConsole.ExecuteCommand("asset-playanimation", ReceiverGroup.All, shieldAssetId,
+                        ShieldAnimChild, "Idle");
+                GTConsole.ExecuteCommand("asset-stopsound", ReceiverGroup.All, shieldAssetId,
+                        ShieldSoundChild);
+            }
+            else
+            {
+                shieldSpinRunning = true;
+
+                GTConsole.ExecuteCommand("asset-playanimation", ReceiverGroup.All, shieldAssetId,
+                        ShieldAnimChild, "Spin");
+                GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, shieldAssetId,
+                        ShieldSoundChild, null);
+            }
         }
 
         if (gripPressed && !shieldGrabbed)
@@ -11654,6 +11709,43 @@ public abstract class ConsoleAssetPages
         shieldNextFitSync = 0f;
     }
 
+    // Is the RIGHT hand AT the starter? The T hangs a few centimetres
+    // off the shield's back, so within a hand's reach of it (25 cm)
+    // reads as pulling the cord - the shield is on the left hand, the
+    // other hand does the starting.
+    private static bool ShieldRightHandNearStarter()
+    {
+        try
+        {
+            if (!Alive(shieldAssetId))
+                return false;
+
+            Transform assetT = GTConsole.ConsoleAssets[shieldAssetId].AssetObject.transform;
+            Vector3 starter = assetT.TransformPoint(ShieldStarterLocal);
+
+            Transform right = null;
+
+            if (VRRig.LocalRig != null)
+                right = VRRig.LocalRig.rightHandTransform;
+
+            if (right == null && GorillaTagger.Instance != null)
+                right = GorillaTagger.Instance.rightHandTransform;
+
+            if (right == null)
+                return false;
+
+            // The same hand node the grab pose parks on: the tracked
+            // point, not the mesh child.
+            Transform node = right.parent != null ? right.parent : right;
+
+            return (node.position - starter).sqrMagnitude <= 0.25f * 0.25f;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     // The lock-in: while the grip is held the shield is welded to
     // the controller - the pose is written here every frame, the
     // wrapper's origin (the middle of the grip bar) parked ON the
@@ -11705,11 +11797,16 @@ public abstract class ConsoleAssetPages
             handRot = localRig.leftHandTransform.rotation;
         }
 
-        // Hand ON the handle: the wrapper's origin is the middle of
-        // the grip bar, so the hand node parks exactly there - no
-        // lift, the palm wraps the bar itself.
-        Vector3    worldPos = localRig.leftHandTransform.parent.position;
+        // Hand ON the brown bar: the fist parks where the VISIBLE
+        // bar's middle is (ShieldGripLocal, measured off the built
+        // prefab - the bronze-brown grip runs y -0.162..+0.083 under
+        // the black bracket), not at the wrapper origin, which sits at
+        // the bone line's middle and left the fist at the bar's TOP
+        // EDGE. The origin parks backed off by that much so the bar's
+        // middle lands in the palm instead.
         Quaternion worldRot = handRot;
+        Vector3    worldPos = localRig.leftHandTransform.parent.position
+                              - worldRot * ShieldGripLocal;
 
         float k = Mathf.Clamp01((Time.time - shieldGrabBlendStart) / ShieldGrabBlendSec);
         k = 1f - (1f - k) * (1f - k);   // ease out: a latch, not a teleport
