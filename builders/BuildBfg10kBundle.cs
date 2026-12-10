@@ -34,10 +34,11 @@ public static class BuildBfg10kBundle
 
     // Life size, metres: the long axis (the barrel line) end to end.
     // The BFG 9000 fits a palm at 0.9 m; this one is the game's
-    // ORBITAL cannon stood up on the ground in front of you - five
-    // metres of barrel, about 2.6 m to the top of its base, well over
-    // a player's head.
-    const float ModelLength = 5.0f;
+    // ORBITAL cannon stood up on the ground in front of you - fifteen
+    // metres of barrel, about eight metres to the top of its base,
+    // several times a player's height (chosen big: it will brush
+    // indoor ceilings and that is the point).
+    const float ModelLength = 15f;
 
     // +1 if the muzzle points toward the +Z end of the long axis, -1
     // if it points back. Set off the side preview: the loader groups
@@ -124,11 +125,12 @@ public static class BuildBfg10kBundle
     // ---------------------------------------------------------------
 
     // The pack's own layout: the OBJ at the pack root, the albedos in
-    // textures/. Material import stays on (the slots come through
-    // named after their usemtl, which is what the rebuild keys off),
-    // but every texture is capped at 1024 and crunched: fifteen maps
-    // at full size would double the bundle for a model that never gets
-    // closer than arm's length.
+    // textures/, the PBR sidecars (AO / metallic / roughness / normal)
+    // copied into textures/pbr/. Material import stays on (the slots
+    // come through named after their usemtl, which is what the rebuild
+    // keys off), but every texture is capped small and crunched: maps
+    // at full size would dwarf the model, which never gets closer than
+    // arm's length - and for the fifteen metre build, not even that.
     static void ConfigureImporter()
     {
         if (AssetImporter.GetAtPath(ObjPath) is ModelImporter mi)
@@ -166,6 +168,50 @@ public static class BuildBfg10kBundle
             { ti.textureCompression = TextureImporterCompression.Compressed; changed = true; }
 
             if (!ti.crunchedCompression)     { ti.crunchedCompression = true; changed = true; }
+
+            if (changed)
+                ti.SaveAndReimport();
+        }
+
+        // The PBR sidecars: MASK data, so sRGB OFF (metallic,
+        // roughness and AO are linear, not colour); normals come in
+        // as normals. All at 512 - a gun that stands fifteen metres
+        // long never shows the difference - and the greyscale three
+        // run UNCRUNCHED: the bake reads their pixels with GetPixels,
+        // which refuses crunched textures outright (the first build
+        // died exactly there). They stay readable for the same bake.
+        string pbrDir = TexDir + "/pbr";
+
+        if (!Directory.Exists(pbrDir))
+            return;
+
+        foreach (string file in Directory.GetFiles(pbrDir))
+        {
+            if (file.EndsWith(".meta"))
+                continue;
+
+            if (AssetImporter.GetAtPath(file.Replace('\\', '/')) is not TextureImporter ti)
+                continue;
+
+            bool isNormal = file.EndsWith(".png");
+            bool changed  = false;
+
+            TextureImporterType wantType = isNormal ? TextureImporterType.NormalMap
+                                                    : TextureImporterType.Default;
+
+            if (ti.textureType != wantType) { ti.textureType = wantType; changed = true; }
+
+            if (ti.maxTextureSize != 512) { ti.maxTextureSize = 512; changed = true; }
+
+            if (!isNormal && ti.sRGBTexture) { ti.sRGBTexture = false; changed = true; }
+
+            if (ti.textureCompression != TextureImporterCompression.Compressed)
+            { ti.textureCompression = TextureImporterCompression.Compressed; changed = true; }
+
+            if (!isNormal && ti.crunchedCompression)
+            { ti.crunchedCompression = false; changed = true; }
+
+            if (!isNormal && !ti.isReadable) { ti.isReadable = true; changed = true; }
 
             if (changed)
                 ti.SaveAndReimport();
@@ -219,6 +265,159 @@ public static class BuildBfg10kBundle
         }
 
         return map;
+    }
+
+    // The PBR sidecars beside each albedo, keyed the same way:
+    // "04 - Default_metallic.jpg" -> key "04default" -> the path
+    // WITHOUT the suffix, so BuildLit can append _metallic.jpg,
+    // _roughness.jpg, _AO.jpg or _normal.png itself.
+    static Dictionary<string, string> PbrBaseByKey()
+    {
+        Dictionary<string, string> map = new();
+
+        string pbrDir = TexDir + "/pbr";
+
+        if (!Directory.Exists(pbrDir))
+            return map;
+
+        string[] suffixes = { "_metallic", "_roughness", "_ao", "_normal" };
+
+        foreach (string file in Directory.GetFiles(pbrDir))
+        {
+            if (file.EndsWith(".meta"))
+                continue;
+
+            string name  = Path.GetFileNameWithoutExtension(file);
+            string lower = name.ToLowerInvariant();
+            string hit   = null;
+
+            foreach (string suffix in suffixes)
+            {
+                if (lower.EndsWith(suffix))
+                {
+                    hit = suffix;
+                    break;
+                }
+            }
+
+            if (hit == null)
+            {
+                Debug.LogWarning("BFG10K: unrecognised sidecar " + file);
+                continue;
+            }
+
+            string baseName = name.Substring(0, name.Length - hit.Length);
+            string basePath = (Path.GetDirectoryName(file) + "/" + baseName).Replace('\\', '/');
+
+            map[NormalizeKey(baseName)] = basePath;
+        }
+
+        return map;
+    }
+
+    // Flat (uniform) greyscale means the pack shipped a PLACEHOLDER,
+    // not data: a uniformly black AO would bury the gun in shadow and
+    // a uniformly zero roughness would make it mirror-glossy. Only a
+    // map with real range goes on the material.
+    static bool IsUsefulMap(Texture2D tex)
+    {
+        if (tex == null || !tex.isReadable)
+            return false;
+
+        Color[] pixels = tex.GetPixels();
+
+        if (pixels.Length == 0)
+            return false;
+
+        float min = 1f, max = 0f;
+
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            float v = pixels[i].r;
+
+            if (v < min) min = v;
+            if (v > max) max = v;
+        }
+
+        return max - min >= 0.02f;
+    }
+
+    // Metallic into R, inverse roughness into A - the pair URP's
+    // _MetallicGlossMap reads - baked once per key from the pack's
+    // two separate maps. The pack ships flat PLACEHOLDER halves
+    // (uniform pixels) alongside real ones: a placeholder half bakes
+    // the constant it would have fallen back to anyway, so seven
+    // materials that have real roughness but a dead metallic map
+    // still get their shine variation. Both halves flat (or a file
+    // missing) = no map, constants all the way.
+    static Texture2D BuildMetalGloss(string key, string basePath,
+                                     float fallbackMetallic, float fallbackSmoothness)
+    {
+        string metalPath = basePath + "_metallic.jpg";
+        string roughPath = basePath + "_roughness.jpg";
+
+        if (!File.Exists(metalPath) || !File.Exists(roughPath))
+            return null;
+
+        Texture2D metal = AssetDatabase.LoadAssetAtPath<Texture2D>(metalPath);
+        Texture2D rough = AssetDatabase.LoadAssetAtPath<Texture2D>(roughPath);
+
+        if (metal == null || rough == null || !metal.isReadable || !rough.isReadable)
+            return null;
+
+        Color[] m = metal.GetPixels();
+        Color[] r = rough.GetPixels();
+
+        if (m.Length == 0 || m.Length != r.Length)
+            return null;
+
+        bool metalUseful = IsUsefulMap(metal);
+        bool roughUseful = IsUsefulMap(rough);
+
+        if (!metalUseful && !roughUseful)
+            return null;
+
+        Color[] baked = new Color[m.Length];
+
+        for (int i = 0; i < m.Length; i++)
+        {
+            float mv = metalUseful ? m[i].r : fallbackMetallic;
+            float sv = roughUseful ? Mathf.Clamp01(1f - r[i].r) : fallbackSmoothness;
+
+            baked[i] = new Color(mv, 0f, 0f, sv);
+        }
+
+        Texture2D combined = new Texture2D(metal.width, metal.height, TextureFormat.RGBA32, false, true)
+        {
+                name = "Bfg10k_" + key + "_mg",
+        };
+
+        combined.SetPixels(baked);
+        combined.Apply(false, false);
+
+        string assetPath = MatsDir + "/" + combined.name + ".asset";
+
+        DeleteIfExists(assetPath);
+        AssetDatabase.CreateAsset(combined, assetPath);
+
+        // Linear mask: sRGB off or the shader reads gamma'd values
+        // as data; crunched like every other map in the bundle.
+        if (AssetImporter.GetAtPath(assetPath) is TextureImporter ti)
+        {
+            bool changed = false;
+
+            if (ti.sRGBTexture)                  { ti.sRGBTexture = false;           changed = true; }
+            if (ti.maxTextureSize != 1024)       { ti.maxTextureSize = 1024;         changed = true; }
+            if (!ti.crunchedCompression)         { ti.crunchedCompression = true;    changed = true; }
+
+            if (ti.textureCompression != TextureImporterCompression.Compressed)
+            { ti.textureCompression = TextureImporterCompression.Compressed; changed = true; }
+
+            if (changed)
+                ti.SaveAndReimport();
+        }
+
+        return AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
     }
 
     // The OBJ's groups and its usemtl names are offset from each other
@@ -285,7 +484,8 @@ public static class BuildBfg10kBundle
     static bool IsEnergyKey(string key) =>
             key.Contains("light") || key.Contains("core");
 
-    static Material BuildLit(string key, string texturePath, Dictionary<string, Material> built)
+    static Material BuildLit(string key, string texturePath, string pbrBase,
+                             Dictionary<string, Material> built)
     {
         if (built.TryGetValue(key, out Material existing))
             return existing;
@@ -309,8 +509,45 @@ public static class BuildBfg10kBundle
             Debug.LogError("BFG10K: albedo missing for key " + key);
         }
 
-        material.SetFloat("_Metallic", IsEnergyKey(key) ? 0f : 0.2f);
-        material.SetFloat("_Smoothness", IsEnergyKey(key) ? 0.7f : 0.45f);
+        // The pack's PBR sidecars: baked metallic-smoothness pair,
+        // AO, normals - this is what gives the gun its brushed metal
+        // and panel shading instead of flat albedo. Every piece is
+        // optional; a missing or placeholder half falls through to
+        // the constants below.
+        bool hasMetalGloss = false;
+
+        if (pbrBase != null)
+        {
+            Texture2D metalGloss = BuildMetalGloss(key, pbrBase,
+                                                   IsEnergyKey(key) ? 0f : 0.2f,
+                                                   IsEnergyKey(key) ? 0.7f : 0.45f);
+
+            if (metalGloss != null)
+            {
+                material.SetTexture("_MetallicGlossMap", metalGloss);
+                hasMetalGloss = true;
+            }
+
+            if (File.Exists(pbrBase + "_AO.jpg") &&
+                AssetDatabase.LoadAssetAtPath<Texture2D>(pbrBase + "_AO.jpg") is Texture2D ao &&
+                IsUsefulMap(ao))
+            {
+                material.SetTexture("_OcclusionMap", ao);
+                material.SetFloat("_OcclusionStrength", 1f);
+            }
+
+            if (File.Exists(pbrBase + "_normal.png") &&
+                AssetDatabase.LoadAssetAtPath<Texture2D>(pbrBase + "_normal.png") is Texture2D normal)
+            {
+                material.SetTexture("_BumpMap", normal);
+                material.SetFloat("_BumpScale", 1f);
+            }
+        }
+
+        // With the map on, the factors multiply it (metal = R x 1,
+        // smoothness = A x 1); without one they ARE the value.
+        material.SetFloat("_Metallic", hasMetalGloss ? 1f : IsEnergyKey(key) ? 0f : 0.2f);
+        material.SetFloat("_Smoothness", hasMetalGloss ? 1f : IsEnergyKey(key) ? 0.7f : 0.45f);
 
         if (IsEnergyKey(key))
         {
@@ -346,6 +583,7 @@ public static class BuildBfg10kBundle
 
         Dictionary<string, string> albedos = AlbedoByKey();
         Dictionary<string, string> groupMat = GroupToMaterialKey(ObjPath);
+        Dictionary<string, string> pbr     = PbrBaseByKey();
         Dictionary<string, Material> built = new();
         List<string> missed = new();
 
@@ -364,7 +602,9 @@ public static class BuildBfg10kBundle
                     continue;
                 }
 
-                slots[i] = BuildLit(key, texturePath, built);
+                string pbrBase = pbr.TryGetValue(key, out string found) ? found : null;
+
+                slots[i] = BuildLit(key, texturePath, pbrBase, built);
             }
 
             r.sharedMaterials = slots;
@@ -374,7 +614,8 @@ public static class BuildBfg10kBundle
             Debug.LogError("BFG10K: " + missed.Count + " slots missed the albedo map: " +
                            string.Join(", ", missed));
 
-        Debug.Log("BFG10K: " + built.Count + " materials built, " + albedos.Count + " albedos on disk");
+        Debug.Log("BFG10K: " + built.Count + " materials built, " + albedos.Count +
+                  " albedos, " + pbr.Count + " sidecar sets on disk");
 
         int axis = LongestAxis(before.size);
         float k   = ModelLength / before.size[axis];
@@ -572,7 +813,7 @@ public static class BuildBfg10kBundle
             // Middle of the gun on the origin (white) and the muzzle
             // tip (yellow): together they show where the pivot sits
             // and which end the beam leaves from. Marker radius scales
-            // with the model or the five metre build hides them.
+            // with the model or the fifteen metre build hides them.
             float shot = ModelLength / 1.5f;
 
             Marker(inst.transform, Vector3.zero,                                  new Color(0.95f, 0.95f, 0.95f), 0.05f * shot);
@@ -670,9 +911,14 @@ public static class BuildBfg10kBundle
         bool hasMuzzle = gun.transform.Find("Muzzle") != null;
 
         // Every slot must carry a texture: a miss means the slot name
-        // did not resolve to a file and that part renders grey.
+        // did not resolve to a file and that part renders grey. The
+        // PBR sidecars are reported but do not gate: a flat
+        // placeholder map is legitimately skipped by the bake.
         int slots = 0;
         int textured = 0;
+        int bumped = 0;
+        int metalGloss = 0;
+        int occluded = 0;
 
         foreach (Renderer r in gun.GetComponentsInChildren<Renderer>(true))
         {
@@ -685,6 +931,15 @@ public static class BuildBfg10kBundle
 
                 if (m.GetTexture("_BaseMap") != null)
                     textured++;
+
+                if (m.GetTexture("_BumpMap") != null)
+                    bumped++;
+
+                if (m.GetTexture("_MetallicGlossMap") != null)
+                    metalGloss++;
+
+                if (m.GetTexture("_OcclusionMap") != null)
+                    occluded++;
             }
         }
 
@@ -693,7 +948,10 @@ public static class BuildBfg10kBundle
                   " clip=" + hasClip +
                   " muzzle=" + hasMuzzle +
                   " slots=" + slots +
-                  " textured=" + textured);
+                  " textured=" + textured +
+                  " normals=" + bumped +
+                  " metalgloss=" + metalGloss +
+                  " ao=" + occluded);
 
         bundle.Unload(true);
         return hasClip && hasMuzzle && slots > 0 && slots == textured;

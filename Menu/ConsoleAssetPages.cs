@@ -11314,9 +11314,9 @@ public abstract class ConsoleAssetPages
     // The BFG 10000 from DOOM Eternal, built by BuildBfg10kBundle in the
     // 6000.2.9f1 bundle project and committed under bundles/riftix_bfg10k.
     // It does NOT ride a hand or your body: it is placed WORLD-side and
-    // STANDS ON THE GROUND in front of you like the game's cannon - five
-    // metres of barrel on its own base, well over a player's head - and
-    // stays there when you walk away. Press A (the right face button -
+    // STANDS ON THE GROUND in front of you like the game's cannon -
+    // fifteen metres of barrel on its own base, several times a player's
+    // height - and stays there when you walk away. Press A (the right face button -
     // while the gun is up, A is taken off the menu and B still opens it)
     // and it charges for ten seconds - a green orb at the muzzle swells
     // and lights the gun green the whole time - then fires ITSELF, no
@@ -11345,7 +11345,7 @@ public abstract class ConsoleAssetPages
     // ray finds instead of burying the gun to its middle. Ahead is
     // measured to the gun's CENTRE: half a barrel plus a metre of
     // clearance keeps your own collider out of its rear plate.
-    private const float Bfg10kLength   = 5.0f;
+    private const float Bfg10kLength   = 15f;
     private const float Bfg10kHalfLen  = Bfg10kLength * 0.5f;
     private const float Bfg10kHalfHigh = Bfg10kLength * 0.2647f;
     private const float Bfg10kAhead    = Bfg10kHalfLen + 1.2f;
@@ -11353,20 +11353,21 @@ public abstract class ConsoleAssetPages
     // One full charge and what comes out of it: ten seconds to the
     // self-fire, each lock-on beam burning 1.6 s behind the player it
     // follows, and the star line's widths - wider than the BFG 9000's
-    // zap because this one is the show.
+    // zap because this one is the show, and scaled for a cannon whose
+    // muzzle sits fifteen metres out.
     private const float Bfg10kChargeTime = 10f;
     private const float Bfg10kBeamLife    = 1.6f;
-    private const float Bfg10kBeamGlow    = 0.30f;
-    private const float Bfg10kBeamCore    = 0.10f;
+    private const float Bfg10kBeamGlow    = 0.55f;
+    private const float Bfg10kBeamCore    = 0.18f;
 
-    // The charge orb: born at the muzzle, swells from a bead to the
-    // better part of a metre over the ten seconds - sized for the
-    // five metre gun, not the palm-sized one.
-    private const float Bfg10kOrbMin = 0.10f;
-    private const float Bfg10kOrbMax = 0.85f;
+    // The charge orb: born at the muzzle, swells from a bead past two
+    // metres over the ten seconds - sized for the fifteen metre gun,
+    // and readable from where you watch it fifteen metres back.
+    private const float Bfg10kOrbMin = 0.30f;
+    private const float Bfg10kOrbMax = 2.40f;
 
     // Fallback muzzle when the built prefab's Muzzle child is missing:
-    // half the builder's 5 m along the body, where the tip lands.
+    // half the builder's 15 m along the body, where the tip lands.
     private const float Bfg10kMuzzleFallback = Bfg10kHalfLen;
 
     private static int   bfg10kAssetId = -1;
@@ -11672,9 +11673,9 @@ public abstract class ConsoleAssetPages
         NotifiLib.SendNotification("BFG 10000 charging... it fires itself in ten seconds.");
     }
 
-    // The orb over the ten seconds: swells from a bead past
-    // three-quarters of a metre, lights harder as it goes, and pulses
-    // faster near the end so the last seconds read as "about to go".
+    // The orb over the ten seconds: swells from a bead past two
+    // metres, lights harder as it goes, and pulses faster near the
+    // end so the last seconds read as "about to go".
     private static void Bfg10kGrowOrb(float t)
     {
         if (bfg10kOrb == null)
@@ -11689,7 +11690,7 @@ public abstract class ConsoleAssetPages
         if (bfg10kOrbLight != null)
         {
             bfg10kOrbLight.intensity = Mathf.Lerp(0.8f, 7f, k);
-            bfg10kOrbLight.range     = Mathf.Lerp(0.6f, 4f, k);
+            bfg10kOrbLight.range     = Mathf.Lerp(1.5f, 10f, k);
         }
     }
 
@@ -11731,11 +11732,14 @@ public abstract class ConsoleAssetPages
                                  ? muzzleChild.position
                                  : gun.TransformPoint(0f, 0f, Bfg10kMuzzleFallback);
 
-        SsgFlashAt(muzzle, 16f, 26f, 0.16f, new Color(0.4f, 1f, 0.45f));
+        // Flash and burst scaled for the fifteen metre muzzle: wider
+        // reach, bigger plasma grit, so the shot still reads from
+        // where you stand behind the gun.
+        SsgFlashAt(muzzle, 26f, 34f, 0.16f, new Color(0.4f, 1f, 0.45f));
 
         BfgParticleCloud(muzzle, 34, new Color(0.55f, 1f, 0.5f, 0.9f),
                 new ParticleSystem.MinMaxCurve(3f, 8f),
-                new ParticleSystem.MinMaxCurve(0.05f, 0.14f), 0.5f, 0.5f, false);
+                new ParticleSystem.MinMaxCurve(0.12f, 0.32f), 0.5f, 0.5f, false);
 
         BfgBlastBurst(muzzle);
 
