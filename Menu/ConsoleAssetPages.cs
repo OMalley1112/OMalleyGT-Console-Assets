@@ -11324,13 +11324,16 @@ public abstract class ConsoleAssetPages
     // and B still opens it) and it charges for ten seconds - a green
     // orb at the muzzle swells and lights the gun green the whole time
     // - then fires ITSELF, no second press: flash, baked blast, plasma
-    // burst at the muzzle, and one thick green beam per RIFTIX player
-    // in the room - the players publishing the riftix property, i.e.
-    // the ones on your menu, never a normal player - each beam
-    // STICKING to its target for as long as it burns. On PC, keyboard
-    // M skips the charge and fires the blast right now. The beam does
-    // NOTHING to the target: no damage, no shove, no kill - it lights
-    // them up and that is the whole trick (same policy as every kill
+    // burst at the muzzle, ONE LONG green beam down the barrel that
+    // runs into whatever stands in front of it (the Critter map wall,
+    // a rock, a player in the way - it stops THERE and bursts on the
+    // impact), plus one thick green beam per RIFTIX player in the
+    // room - the players publishing the riftix property, i.e. the
+    // ones on your menu, never a normal player - each beam STICKING
+    // to its target for as long as it burns. On PC, keyboard M skips
+    // the charge and fires the blast right now. The beams do NOTHING
+    // to the target: no damage, no shove, no kill - they light them
+    // up and that is the whole trick (same policy as every kill
     // effect on this page: local FX only). Admin-gated like the rest
     // of the page: CanSpawn at spawn time plus LocalAdminAccess inside
     // the tick.
@@ -11359,11 +11362,25 @@ public abstract class ConsoleAssetPages
     // self-fire, each lock-on beam burning 1.6 s behind the player it
     // follows, and the star line's widths - wider than the BFG 9000's
     // zap because this one is the show, and scaled for a cannon whose
-    // muzzle sits sixteen metres out.
+    // muzzle sits sixteen metres out. The MAIN beam (the long green
+    // line that runs into the wall) gets its own fatter widths below:
+    // it is the shot you actually watch.
     private const float Bfg10kChargeTime = 10f;
     private const float Bfg10kBeamLife    = 1.6f;
-    private const float Bfg10kBeamGlow    = 1.10f;
-    private const float Bfg10kBeamCore    = 0.36f;
+    private const float Bfg10kBeamGlow    = 1.90f;
+    private const float Bfg10kBeamCore    = 0.62f;
+
+    // The main shot: one LONG green beam straight down the barrel
+    // that stops at whatever stands in front of it - the Critter map
+    // wall, a rock, a player in the way - and bursts where it lands.
+    // Three hundred metres of reach so only the sky ends it when the
+    // range is clear; two and a half seconds of burn so it reads as
+    // a beat, not a flicker. Widths a third again the lock-on lines:
+    // this is the one that has to look like the game's.
+    private const float Bfg10kShotLife  = 2.5f;
+    private const float Bfg10kShotRange = 300f;
+    private const float Bfg10kShotGlow  = 3.40f;
+    private const float Bfg10kShotCore  = 1.10f;
 
     // The charge orb: born at the muzzle, swells from a bead past
     // five metres over the ten seconds - sized for the thirty metre
@@ -11470,7 +11487,7 @@ public abstract class ConsoleAssetPages
             GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, bfg10kAssetId, bfg10kPlacedRot);
         }
 
-        NotifiLib.SendNotification("BFG 10000 standing on the ground ahead - the right stick turns it to aim. Press A: ten seconds charging, then it fires itself at every RIFTIX player. (PC: M fires it now.)");
+        NotifiLib.SendNotification("BFG 10000 standing on the ground ahead - the right stick turns it to aim. Press A: ten seconds charging, then it fires itself - a long green beam slams into the wall in front plus a lock beam on every RIFTIX player. (PC: M fires it now.)");
 
         // Seed the A edge from whatever the button is doing right now,
         // so a button held over from the spawn press cannot read as a
@@ -11839,11 +11856,12 @@ public abstract class ConsoleAssetPages
     }
 
     // Ten seconds up: it fires itself. Flash, blast, muzzle burst,
-    // the hand buzzes - then one thick green beam per RIFTIX player.
-    // The riftix property is what "on your menu" means on the network:
-    // a player without it is never locked, and even a locked player is
-    // untouched - no damage, no shove, no kill. The beam is the whole
-    // payload.
+    // the hand buzzes - then the LONG green beam down the barrel
+    // (which stops at the wall) plus one thick lock-on beam per
+    // RIFTIX player. The riftix property is what "on your menu"
+    // means on the network: a player without it is never locked, and
+    // even a locked player is untouched - no damage, no shove, no
+    // kill. The beams are the whole payload.
     private static void Bfg10kFire()
     {
         if (!Alive(bfg10kAssetId))
@@ -11874,6 +11892,45 @@ public abstract class ConsoleAssetPages
 
         GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, bfg10kAssetId, "Sound", null);
 
+        // The MAIN shot: one long green beam down the barrel that
+        // runs until it MEETS the world - the Critter map's wall, a
+        // rock, whoever is standing in front - and stops there with
+        // a burst on the impact. Gun children are skipped so it can
+        // never end inside the barrel it just left; everything else
+        // counts, and with nothing in the way it runs out to maximum
+        // range. It follows the aim: the right stick turned the gun,
+        // so this line goes where the barrel points.
+        Vector3 shotDir = gun.forward;
+        Vector3 shotEnd = muzzle + shotDir * Bfg10kShotRange;
+        float   shotAt  = Bfg10kShotRange;
+        bool    struck  = false;
+
+        foreach (RaycastHit wall in Physics.RaycastAll(muzzle, shotDir, Bfg10kShotRange))
+        {
+            if (wall.transform == gun || wall.transform.IsChildOf(gun))
+                continue;
+
+            if (wall.distance < shotAt)
+            {
+                shotAt = wall.distance;
+                shotEnd = wall.point;
+                struck  = true;
+            }
+        }
+
+        if (struck)
+        {
+            // Where it LANDS: green grit kicked off the surface, so
+            // the beam visibly connects with the wall instead of
+            // being painted over it.
+            BfgParticleCloud(shotEnd, 26, new Color(0.55f, 1f, 0.5f, 0.9f),
+                    new ParticleSystem.MinMaxCurve(4f, 11f),
+                    new ParticleSystem.MinMaxCurve(0.20f, 0.55f), 0.5f, 0.5f, false);
+        }
+
+        CoroutineManager.Instance.StartCoroutine(
+                Bfg10kShot(muzzle, shotEnd, struck, bfg10kAssetId));
+
         GorillaTagger tagger = GorillaTagger.Instance;
 
         if (tagger != null)
@@ -11901,8 +11958,8 @@ public abstract class ConsoleAssetPages
         }
 
         NotifiLib.SendNotification(locks > 0
-                                           ? $"BFG 10000 fired - green beam locked onto {locks} RIFTIX player{(locks == 1 ? "" : "s")}."
-                                           : "BFG 10000 fired - no RIFTIX players in the room to lock onto.");
+                                           ? $"BFG 10000 fired - long green beam slammed into the wall, lock-on beams on {locks} RIFTIX player{(locks == 1 ? "" : "s")}."
+                                           : "BFG 10000 fired - long green beam ran to the wall; no RIFTIX players in the room to lock onto.");
     }
 
     // One lock-on beam: a green sheath with a white-hot core that
@@ -11985,6 +12042,120 @@ public abstract class ConsoleAssetPages
 
         if (beam != null)
             Object.Destroy(beam);
+    }
+
+    // The MAIN beam: a fixed line from the mouth to whatever the
+    // raycast met (or out to maximum range when the way is clear).
+    // It does not track anything - the wall does not move - so the
+    // whole life is the crackle: sheath and white-hot core pulsing
+    // on the same Perlin as the locks, and, when it struck, a green
+    // pool of light burning on the impact point so the hit reads on
+    // the wall itself. Two and a half seconds, then it dies; if the
+    // gun goes first it dies with it. Touches nothing: no damage,
+    // no shove, no kill - local FX like every beam on this page.
+    private static IEnumerator Bfg10kShot(Vector3 from, Vector3 to, bool struck, int gunId)
+    {
+        GameObject beam = new("RIFTIX_Bfg10kShot");
+
+        GameObject glow = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        Object.Destroy(glow.GetComponent<Collider>());
+        glow.transform.SetParent(beam.transform, false);
+
+        Renderer glowRenderer = glow.GetComponent<Renderer>();
+
+        if (glowRenderer != null)
+        {
+            Material material = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.4f, 0.6f));
+
+            if (material != null)
+                SetFxMaterial(glowRenderer, material);
+            else
+                Object.Destroy(glow);
+        }
+
+        GameObject core = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        Object.Destroy(core.GetComponent<Collider>());
+        core.transform.SetParent(beam.transform, false);
+
+        Renderer coreRenderer = core.GetComponent<Renderer>();
+
+        if (coreRenderer != null)
+        {
+            Material material = FinaleOpaqueMaterial(new Color(0.85f, 1f, 0.7f));
+
+            if (material != null)
+                SetFxMaterial(coreRenderer, material);
+        }
+
+        // The impact pool: only born when the beam actually met
+        // something - a light hanging in the sky would light nothing.
+        Light pool = null;
+
+        if (struck)
+        {
+            GameObject poolGo = new("RIFTIX_Bfg10kImpact");
+            poolGo.transform.position = to;
+
+            pool       = poolGo.AddComponent<Light>();
+            pool.type       = LightType.Point;
+            pool.color      = new Color(0.4f, 1f, 0.45f);
+            pool.range      = 30f;
+            pool.intensity  = 34f;
+            pool.shadows    = LightShadows.None;
+        }
+
+        bfg10kBeams.Add(beam);
+
+        if (pool != null)
+            bfg10kBeams.Add(pool.gameObject);
+
+        float born = Time.time;
+
+        while (Time.time - born < Bfg10kShotLife && beam != null && Alive(gunId))
+        {
+            Vector3 span   = to - from;
+            float   length = span.magnitude;
+
+            if (length > 0.05f)
+            {
+                float crackle = 0.8f + 0.4f * Mathf.PerlinNoise(Time.time * 26f, gunId * 5.1f);
+
+                beam.transform.position = from + span * 0.5f;
+                beam.transform.rotation = Quaternion.LookRotation(span / length);
+
+                if (glow != null)
+                {
+                    glow.transform.localScale =
+                            new Vector3(Bfg10kShotGlow * crackle, Bfg10kShotGlow * crackle, length);
+                }
+
+                if (core != null)
+                {
+                    core.transform.localScale =
+                            new Vector3(Bfg10kShotCore * crackle, Bfg10kShotCore * crackle, length);
+                }
+
+                if (pool != null)
+                {
+                    // The wall flickers under the hit - same crackle
+                    // rhythm as the beam, so light and line agree.
+                    pool.intensity = 26f + 16f * Mathf.PerlinNoise(Time.time * 26f, 3.7f);
+                }
+            }
+
+            yield return null;
+        }
+
+        bfg10kBeams.Remove(beam);
+
+        if (beam != null)
+            Object.Destroy(beam);
+
+        if (pool != null)
+        {
+            bfg10kBeams.Remove(pool.gameObject);
+            Object.Destroy(pool.gameObject);
+        }
     }
 
     // Everything in the air dies with the gun that fired it: beams,
