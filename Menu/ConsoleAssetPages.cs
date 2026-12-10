@@ -11330,8 +11330,8 @@ public abstract class ConsoleAssetPages
     // impact), plus one thick green beam per RIFTIX player in the
     // room - the players publishing the riftix property, i.e. the
     // ones on your menu, never a normal player - each beam STICKING
-    // to its target for as long as it burns. On PC, keyboard M skips
-    // the charge and fires the blast right now. The beams do NOTHING
+    // to its target for as long as it burns. On PC, keyboard M runs
+    // the same ten-second charge A does. The beams do NOTHING
     // to the target: no damage, no shove, no kill - they light them
     // up and that is the whole trick (same policy as every kill
     // effect on this page: local FX only). Admin-gated like the rest
@@ -11487,7 +11487,7 @@ public abstract class ConsoleAssetPages
             GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, bfg10kAssetId, bfg10kPlacedRot);
         }
 
-        NotifiLib.SendNotification("BFG 10000 standing on the ground ahead - the right stick turns it to aim. Press A: ten seconds charging, then it fires itself - a long green beam slams into the wall in front plus a lock beam on every RIFTIX player. (PC: M fires it now.)");
+        NotifiLib.SendNotification("BFG 10000 standing on the ground ahead - the right stick turns it to aim. Press A (or keyboard M on PC): ten seconds charging, then it fires itself - a long green beam slams into the wall in front plus a lock beam on every RIFTIX player.");
 
         // Seed the A edge from whatever the button is doing right now,
         // so a button held over from the spawn press cannot read as a
@@ -11611,11 +11611,11 @@ public abstract class ConsoleAssetPages
     }
 
     // One line from Console's Update: the right stick re-aims the
-    // standing gun, keyboard M fires the blast on the spot (the PC
-    // test trigger), the A edge starts a charge, the orb swells with
-    // the clock, and ten seconds flat the gun fires itself - the
-    // BFG 9000's tick shape with a slower trigger on the end. The
-    // beam coroutines own their own geometry.
+    // standing gun, keyboard M starts the same ten second charge A
+    // does (the PC test trigger), the A edge starts a charge, the orb
+    // swells with the clock, and ten seconds flat the gun fires
+    // itself - the BFG 9000's tick shape with a slower trigger on
+    // the end. The beam coroutines own their own geometry.
     public static void Bfg10kTick()
     {
         if (bfg10kAssetId < 0)
@@ -11652,14 +11652,12 @@ public abstract class ConsoleAssetPages
             return;
         }
 
-        // PC test trigger: keyboard M fires the blast right now - the
-        // same path A's ten seconds reaches, without the wait. It
-        // drops any live charge itself, so M works mid-charge too.
-        if (UnityInput.Current.GetKeyDown(KeyCode.M))
-        {
-            Bfg10kFire();
-            return;
-        }
+        // PC test trigger: keyboard M runs the SAME ten second
+        // charge A does - the orb swells, then it fires itself at
+        // ten seconds flat. Mid-charge a second press does nothing;
+        // the charge is already running.
+        if (UnityInput.Current.GetKeyDown(KeyCode.M) && !bfg10kCharging)
+            Bfg10kStartCharge();
 
         // Right stick turns the turret to aim - a no-op with the
         // stick in its centre band, so the charge logic below is
@@ -11763,6 +11761,44 @@ public abstract class ConsoleAssetPages
         return new Vector2(r.x, r.z);
     }
 
+    // How much of a beam's green sheath the camera is allowed to
+    // see. Riding inside (or right beside) a three metre green tube
+    // painted the WHOLE screen solid green and read as a bug rather
+    // than a blast, so the alpha falls off with distance to the
+    // beam line: full sheath a couple of widths away, nothing once
+    // the camera is inside the tube - the white core still shows
+    // from in there, and from a distance nothing changed.
+    private static void Bfg10kFadeSheath(Material sheath, Vector3 from, Vector3 to,
+            float width, float alpha)
+    {
+        if (sheath == null)
+            return;
+
+        Camera cam = Camera.main;
+
+        float fade = 1f;
+
+        if (cam != null)
+        {
+            Vector3 eye   = cam.transform.position;
+            Vector3 span  = to - from;
+            float   len2  = span.sqrMagnitude;
+            float   t     = len2 > 0.0001f
+                                    ? Mathf.Clamp01(Vector3.Dot(eye - from, span) / len2)
+                                    : 0f;
+            float   dist  = len2 > 0.0001f
+                                    ? Vector3.Distance(eye, from + span * t)
+                                    : Vector3.Distance(eye, from);
+
+            // Zero at the tube's surface, full once the camera is
+            // two and a half widths clear of it.
+            fade = Mathf.Clamp01((dist - width) / (width * 1.5f + 0.0001f));
+        }
+
+        Color baseColour = sheath.color;
+        sheath.color = new Color(baseColour.r, baseColour.g, baseColour.b, alpha * fade);
+    }
+
     // A pressed: the charge begins. The orb is born on the muzzle
     // child so it swells right at the standing gun's aperture, and
     // the hand buzzes once so the start is felt as well as seen.
@@ -11835,8 +11871,11 @@ public abstract class ConsoleAssetPages
 
         if (bfg10kOrbLight != null)
         {
-            bfg10kOrbLight.intensity = Mathf.Lerp(0.8f, 9f, k);
-            bfg10kOrbLight.range     = Mathf.Lerp(3f, 18f, k);
+            // Bright enough to light the GUN green as it swells -
+            // not the whole map: the old 9/18 threw green light over
+            // everything within eighteen metres of the muzzle.
+            bfg10kOrbLight.intensity = Mathf.Lerp(0.8f, 6f, k);
+            bfg10kOrbLight.range     = Mathf.Lerp(3f, 14f, k);
         }
     }
 
@@ -11879,10 +11918,12 @@ public abstract class ConsoleAssetPages
                                  ? muzzleChild.position
                                  : gun.TransformPoint(0f, 0f, Bfg10kMuzzleFallback);
 
-        // Flash and burst scaled for the thirty metre muzzle: wider
-        // reach, bigger plasma grit, so the shot still reads from
-        // where you stand behind the gun.
-        SsgFlashAt(muzzle, 40f, 48f, 0.18f, new Color(0.4f, 1f, 0.45f));
+        // Flash and burst scaled for the thirty metre muzzle - but
+        // kept LOCAL to the mouth: the first cut (40 reach, 48
+        // intensity) lit the whole map and the sky green and the
+        // test came back as a solid green screen. This still burns
+        // at the barrel; it just does not wash the room.
+        SsgFlashAt(muzzle, 30f, 26f, 0.16f, new Color(0.4f, 1f, 0.45f));
 
         BfgParticleCloud(muzzle, 44, new Color(0.55f, 1f, 0.5f, 0.9f),
                 new ParticleSystem.MinMaxCurve(6f, 16f),
@@ -11977,13 +12018,14 @@ public abstract class ConsoleAssetPages
         glow.transform.SetParent(beam.transform, false);
 
         Renderer glowRenderer = glow.GetComponent<Renderer>();
+        Material  sheathMat    = null;
 
         if (glowRenderer != null)
         {
-            Material material = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.4f, 0.55f));
+            sheathMat = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.4f, 0.5f));
 
-            if (material != null)
-                SetFxMaterial(glowRenderer, material);
+            if (sheathMat != null)
+                SetFxMaterial(glowRenderer, sheathMat);
             else
                 Object.Destroy(glow);
         }
@@ -12028,6 +12070,11 @@ public abstract class ConsoleAssetPages
                             new Vector3(Bfg10kBeamGlow * crackle, Bfg10kBeamGlow * crackle, length);
                 }
 
+                // Never solid green from in here: the sheath fades
+                // out as the eye approaches the line.
+                Bfg10kFadeSheath(sheathMat, from, target.position,
+                        Bfg10kBeamGlow * crackle, 0.5f);
+
                 if (core != null)
                 {
                     core.transform.localScale =
@@ -12062,13 +12109,14 @@ public abstract class ConsoleAssetPages
         glow.transform.SetParent(beam.transform, false);
 
         Renderer glowRenderer = glow.GetComponent<Renderer>();
+        Material  sheathMat    = null;
 
         if (glowRenderer != null)
         {
-            Material material = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.4f, 0.6f));
+            sheathMat = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.4f, 0.5f));
 
-            if (material != null)
-                SetFxMaterial(glowRenderer, material);
+            if (sheathMat != null)
+                SetFxMaterial(glowRenderer, sheathMat);
             else
                 Object.Destroy(glow);
         }
@@ -12089,6 +12137,10 @@ public abstract class ConsoleAssetPages
 
         // The impact pool: only born when the beam actually met
         // something - a light hanging in the sky would light nothing.
+        // Kept small on purpose - range twelve, intensity six: the
+        // first cut (thirty / thirty-four) painted the entire map
+        // green from wall to sky. This pools the light ON THE WALL it
+        // struck and flickers gently, nothing more.
         Light pool = null;
 
         if (struck)
@@ -12099,8 +12151,8 @@ public abstract class ConsoleAssetPages
             pool       = poolGo.AddComponent<Light>();
             pool.type       = LightType.Point;
             pool.color      = new Color(0.4f, 1f, 0.45f);
-            pool.range      = 30f;
-            pool.intensity  = 34f;
+            pool.range      = 12f;
+            pool.intensity  = 6f;
             pool.shadows    = LightShadows.None;
         }
 
@@ -12129,6 +12181,11 @@ public abstract class ConsoleAssetPages
                             new Vector3(Bfg10kShotGlow * crackle, Bfg10kShotGlow * crackle, length);
                 }
 
+                // Never solid green from in here: the sheath fades
+                // out as the eye approaches the line.
+                Bfg10kFadeSheath(sheathMat, from, to,
+                        Bfg10kShotGlow * crackle, 0.5f);
+
                 if (core != null)
                 {
                     core.transform.localScale =
@@ -12139,7 +12196,9 @@ public abstract class ConsoleAssetPages
                 {
                     // The wall flickers under the hit - same crackle
                     // rhythm as the beam, so light and line agree.
-                    pool.intensity = 26f + 16f * Mathf.PerlinNoise(Time.time * 26f, 3.7f);
+                    // Small numbers: this is a pool on the wall, not
+                    // a searchlight over the map.
+                    pool.intensity = 5f + 3f * Mathf.PerlinNoise(Time.time * 26f, 3.7f);
                 }
             }
 
