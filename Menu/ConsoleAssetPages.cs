@@ -10821,15 +10821,21 @@ public abstract class ConsoleAssetPages
     // the ball was, so the detonation has both a punch and an
     // after-image. Materials go through SetFxMaterial, so the cleaner
     // frees them with the burst object.
-    private static void BfgBlastBurst(Vector3 pos)
+    // Blast at the muzzle. `scale` exists for the BFG 10000: the same
+    // burst authored for a thirty metre gun reads as nothing on a
+    // hundred and fifty metre one, so speed, size and gravity all
+    // ride the gun's own scale and the cloud grows with the cannon.
+    private static void BfgBlastBurst(Vector3 pos, float scale = 1f)
     {
         BfgParticleCloud(pos, 90, new Color(0.55f, 1f, 0.5f, 0.95f),
-                new ParticleSystem.MinMaxCurve(7f, 16f),
-                new ParticleSystem.MinMaxCurve(0.05f, 0.16f), 0.55f, 1.6f, false);
+                new ParticleSystem.MinMaxCurve(7f * scale, 16f * scale),
+                new ParticleSystem.MinMaxCurve(0.05f * scale, 0.16f * scale),
+                0.55f, 1.6f * scale, false);
 
         BfgParticleCloud(pos, 46, new Color(0.4f, 1f, 0.45f, 0.5f),
-                new ParticleSystem.MinMaxCurve(0.6f, 2.4f),
-                new ParticleSystem.MinMaxCurve(0.30f, 0.85f), 1.5f, -0.15f, true);
+                new ParticleSystem.MinMaxCurve(0.6f * scale, 2.4f * scale),
+                new ParticleSystem.MinMaxCurve(0.30f * scale, 0.85f * scale),
+                1.5f, -0.15f * scale, true);
     }
 
     // One cloud: a world-space burst of billboards with drag and a
@@ -11346,14 +11352,26 @@ public abstract class ConsoleAssetPages
     // the wrapper stays in world space, which is the whole point - it
     // stands on the ground instead of following anybody.
 
-    // The stand, in metres. The builder normalizes the barrel to
-    // Bfg10kLength with the pivot at the bounds centre, and the model's
-    // height runs 0.2647 of its length (the Y bounds over the long
-    // axis), so half-height is what lifts the base onto the ground the
-    // ray finds instead of burying the gun to its middle. Ahead is
+    // What the BUNDLE was authored at. Every local coordinate inside
+    // the prefab - the Muzzle child, the Pivot child, the body - is
+    // in these units, and Bfg10kScale turns them into the hundred
+    // and fifty metres you actually see. Keeping the two apart is
+    // what lets a thirty metre mesh stand as a hundred and fifty
+    // metre cannon without rebuilding the bundle: the mesh is scaled
+    // once through asset-setscale, and anything LOCAL (fallback
+    // muzzle, aim pivot) is multiplied by hand while anything WORLD
+    // (placement, beam widths) is simply written in metres.
+    private const float Bfg10kMeshLen  = 30f;
+    private const float Bfg10kMeshHalf = Bfg10kMeshLen * 0.5f;
+
+    // The stand, in metres - the gun you SEE. The model's height runs
+    // 0.2647 of its length (the Y bounds over the long axis), so
+    // half-height is what lifts the base onto the ground the ray
+    // finds instead of burying the gun to its middle. Ahead is
     // measured to the gun's CENTRE: half a barrel plus a metre of
     // clearance keeps your own collider out of its rear plate.
-    private const float Bfg10kLength   = 30f;
+    private const float Bfg10kLength   = 150f;
+    private const float Bfg10kScale    = Bfg10kLength / Bfg10kMeshLen;
     private const float Bfg10kHalfLen  = Bfg10kLength * 0.5f;
     private const float Bfg10kHalfHigh = Bfg10kLength * 0.2647f;
     private const float Bfg10kAhead    = Bfg10kHalfLen + 1.2f;
@@ -11366,38 +11384,45 @@ public abstract class ConsoleAssetPages
     // line that runs into the wall) gets its own fatter widths below:
     // it is the shot you actually watch.
     private const float Bfg10kChargeTime = 10f;
-    private const float Bfg10kBeamLife    = 1.6f;
-    private const float Bfg10kBeamGlow    = 1.90f;
-    private const float Bfg10kBeamCore    = 0.62f;
+    private const float Bfg10kBeamLife    = 1.8f;
+    private const float Bfg10kBeamGlow    = 1.90f * Bfg10kScale;
+    private const float Bfg10kBeamCore    = 0.62f * Bfg10kScale;
 
     // The main shot: one LONG green beam straight down the barrel
     // that stops at whatever stands in front of it - the Critter map
     // wall, a rock, a player in the way - and bursts where it lands.
-    // Three hundred metres of reach so only the sky ends it when the
-    // range is clear; two and a half seconds of burn so it reads as
-    // a beat, not a flicker. Widths a third again the lock-on lines:
-    // this is the one that has to look like the game's.
-    private const float Bfg10kShotLife  = 2.5f;
-    private const float Bfg10kShotRange = 300f;
-    private const float Bfg10kShotGlow  = 3.40f;
-    private const float Bfg10kShotCore  = 1.10f;
+    // Six hundred metres of reach so the beam crosses the whole map
+    // when the way is clear (it still stops dead on real geometry);
+    // three seconds of burn so it reads as a beat, not a flicker.
+    // Widths scale with the gun: five times the cannon, five times
+    // the line, so it keeps the same proportion it had at thirty.
+    private const float Bfg10kShotLife  = 3f;
+    private const float Bfg10kShotRange = 600f;
+    private const float Bfg10kShotGlow  = 3.40f * Bfg10kScale;
+    private const float Bfg10kShotCore  = 1.10f * Bfg10kScale;
 
     // Nothing within this of the mouth may end the beam: the barrel
     // itself, its own FX, any collider riding alongside the muzzle.
-    // Real walls sit metres clear of a thirty metre gun's tip, so a
-    // hit inside this radius is the gun meeting itself, not the shot
-    // meeting the world.
-    private const float Bfg10kMuzzleClear = 3f;
+    // Real walls sit metres clear of the tip, so a hit inside this
+    // radius is the gun meeting itself, not the shot meeting the
+    // world. Scaled with the gun - fifteen metres at a hundred and
+    // fifty - so the rule keeps the same meaning it had at thirty.
+    private const float Bfg10kMuzzleClear = 3f * Bfg10kScale;
 
     // The charge orb: born at the muzzle, swells from a bead past
-    // five metres over the ten seconds - sized for the thirty metre
-    // gun, and readable from where you watch it sixteen metres back.
+    // five metres over the ten seconds - in PREFAB units, so the
+    // muzzle's scale turns that into three metres at the start and
+    // twenty-four at the peak on the hundred and fifty metre gun.
+    // Readable from where you watch it, a hundred and fifty back.
     private const float Bfg10kOrbMin = 0.60f;
     private const float Bfg10kOrbMax = 4.80f;
 
-    // Fallback muzzle when the built prefab's Muzzle child is missing:
-    // half the builder's 30 m along the body, where the tip lands.
-    private const float Bfg10kMuzzleFallback = Bfg10kHalfLen;
+    // Fallback muzzle when the built prefab's Muzzle child is missing.
+    // This is a LOCAL coordinate - TransformPoint and localPosition
+    // both multiply by the root's scale on the way out - so it stays
+    // in prefab units (half the authored thirty metres) and the
+    // scale turns it into the seventy-five metres it should be.
+    private const float Bfg10kMuzzleFallback = Bfg10kMeshHalf;
 
     private static int   bfg10kAssetId = -1;
     private static bool  bfg10kAWasDown;
@@ -11626,6 +11651,13 @@ public abstract class ConsoleAssetPages
 
         GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, assetId, bfg10kPlacedPos);
         GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, assetId, bfg10kPlacedRot);
+
+        // The scale that turns the thirty metre mesh into the hundred
+        // and fifty metre cannon. Networked like the pose, and the
+        // console's join replay re-sends it to late joiners, so the
+        // room sees the same giant gun you do.
+        GTConsole.ExecuteCommand("asset-setscale", ReceiverGroup.All, assetId,
+                Vector3.one * Bfg10kScale);
     }
 
     // Register a beam-scoped object with its born time. Everything
@@ -11802,8 +11834,14 @@ public abstract class ConsoleAssetPages
         {
             Transform pivot = gun.Find("Pivot");
 
+            // The pivot's LOCAL offset is in prefab units; the root
+            // carries the scale, so the world offset the slide
+            // arithmetic needs is that times Bfg10kScale. Without
+            // this the turret would swing about a point five times
+            // too close to the root and the gun would shuffle sideways
+            // every time the right stick turned it.
             bfg10kAimPivot = pivot != null
-                    ? new Vector2(pivot.localPosition.x, pivot.localPosition.z)
+                    ? new Vector2(pivot.localPosition.x, pivot.localPosition.z) * Bfg10kScale
                     : Vector2.zero;
 
             bfg10kYaw = bfg10kPlacedRot.eulerAngles.y;
@@ -12049,11 +12087,13 @@ public abstract class ConsoleAssetPages
 
         // Parented to the MUZZLE, not the orb: a particle shape
         // inherits its transform's scale, and the orb swells to five
-        // metres - that turned the authored spark sizes into a twelve
-        // metre green cloud hanging in the sky. The muzzle keeps unit
-        // scale, so what was authored is what shows. They outlive the
-        // orb's transform this way, so DropBfg10kCharge destroys them
-        // explicitly.
+        // metres, which turned the authored spark sizes into a twelve
+        // metre green cloud hanging in the sky. Riding the muzzle
+        // instead means the sparks scale exactly ONCE - with the gun,
+        // never with the orb's own swell - so a hundred and fifty
+        // metre cannon throws a five metre swarm instead of a bead.
+        // They outlive the orb's transform this way, so
+        // DropBfg10kCharge destroys them explicitly.
         sparksGo.transform.SetParent(muzzle != null ? muzzle : gun, false);
 
         ParticleSystem sparks = sparksGo.AddComponent<ParticleSystem>();
@@ -12122,8 +12162,13 @@ public abstract class ConsoleAssetPages
             float flicker = 1f + (k * k) * 0.8f *
                                     (Mathf.PerlinNoise(Time.time * 24f, 1.7f) - 0.5f);
 
-            bfg10kOrbLight.intensity = Mathf.Lerp(0.8f, 6f, k) * flicker;
-            bfg10kOrbLight.range     = Mathf.Lerp(3f, 14f, k);
+            // The orb sits a hundred and fifty metres out now, so its
+            // light has to reach as far as the gun is big or the
+            // charge would read as a pinprick from where you stand:
+            // range rides the scale outright, intensity with it, and
+            // the flicker multiplies on top.
+            bfg10kOrbLight.intensity = Mathf.Lerp(0.8f, 6f, k) * flicker * Bfg10kScale;
+            bfg10kOrbLight.range     = Mathf.Lerp(3f, 14f, k) * Bfg10kScale;
         }
 
         // The sparks ramp with the clock: a few crackling at the
@@ -12215,13 +12260,19 @@ public abstract class ConsoleAssetPages
         // intensity) lit the whole map and the sky green and the
         // test came back as a solid green screen. This still burns
         // at the barrel; it just does not wash the room.
-        SsgFlashAt(muzzle, 30f, 26f, 0.16f, new Color(0.4f, 1f, 0.45f));
+        // Scaled for the hundred and fifty metre mouth: the flash
+        // reaches as far as the gun is long so the blast lights the
+        // ground in front of it, and the burst sizes and travels
+        // proportionally so it still reads from a hundred and fifty
+        // metres back instead of vanishing at that distance.
+        SsgFlashAt(muzzle, 30f * Bfg10kScale, 30f, 0.2f, new Color(0.4f, 1f, 0.45f));
 
         BfgParticleCloud(muzzle, 44, new Color(0.55f, 1f, 0.5f, 0.9f),
-                new ParticleSystem.MinMaxCurve(6f, 16f),
-                new ParticleSystem.MinMaxCurve(0.24f, 0.64f), 0.5f, 0.5f, false);
+                new ParticleSystem.MinMaxCurve(6f * Bfg10kScale, 16f * Bfg10kScale),
+                new ParticleSystem.MinMaxCurve(0.24f * Bfg10kScale, 0.64f * Bfg10kScale),
+                0.5f, 0.5f * Bfg10kScale, false);
 
-        BfgBlastBurst(muzzle);
+        BfgBlastBurst(muzzle, Bfg10kScale);
 
         GTConsole.ExecuteCommand("asset-playsound", ReceiverGroup.All, bfg10kAssetId, "Sound", null);
 
@@ -12268,8 +12319,9 @@ public abstract class ConsoleAssetPages
             // the beam visibly connects with the wall instead of
             // being painted over it.
             BfgParticleCloud(shotEnd, 26, new Color(0.55f, 1f, 0.5f, 0.9f),
-                    new ParticleSystem.MinMaxCurve(4f, 11f),
-                    new ParticleSystem.MinMaxCurve(0.20f, 0.55f), 0.5f, 0.5f, false);
+                    new ParticleSystem.MinMaxCurve(4f * Bfg10kScale, 11f * Bfg10kScale),
+                    new ParticleSystem.MinMaxCurve(0.20f * Bfg10kScale, 0.55f * Bfg10kScale),
+                    0.5f, 0.5f * Bfg10kScale, false);
         }
 
         // One line per shot in the game log: where the beam went and
@@ -12423,7 +12475,8 @@ public abstract class ConsoleAssetPages
                     // second beam riding alongside it.
                     float knot = Bfg10kBeamCore * 1.45f;
                     surge.transform.localScale =
-                            new Vector3(knot, knot, Mathf.Min(length * 0.06f + 1.2f, 5f));
+                            new Vector3(knot, knot,
+                                    Mathf.Min(length * 0.06f, 5f * Bfg10kScale));
                 }
 
                 if (core != null)
@@ -12505,8 +12558,8 @@ public abstract class ConsoleAssetPages
             pool       = poolGo.AddComponent<Light>();
             pool.type       = LightType.Point;
             pool.color      = new Color(0.4f, 1f, 0.45f);
-            pool.range      = 12f;
-            pool.intensity  = 6f;
+            pool.range      = 12f * Bfg10kScale;
+            pool.intensity  = 6f * Bfg10kScale;
             pool.shadows    = LightShadows.None;
         }
 
@@ -12615,7 +12668,8 @@ public abstract class ConsoleAssetPages
                     // it reads as current travelling the one line.
                     float knot = Bfg10kShotCore * 1.45f;
                     surge.transform.localScale =
-                            new Vector3(knot, knot, Mathf.Min(length * 0.04f + 1.5f, 7f));
+                            new Vector3(knot, knot,
+                                    Mathf.Min(length * 0.05f, 7f * Bfg10kScale));
                 }
 
                 if (flare != null)
@@ -12623,7 +12677,7 @@ public abstract class ConsoleAssetPages
                     // The wall entry point breathing while the beam
                     // burns into it.
                     float breathe = 1f + 0.25f * Mathf.Sin(Time.time * 14f);
-                    flare.transform.localScale = Vector3.one * (3.2f * breathe);
+                    flare.transform.localScale = Vector3.one * (3.2f * Bfg10kScale * breathe);
                 }
 
                 if (flareMat != null)
@@ -12651,7 +12705,7 @@ public abstract class ConsoleAssetPages
                     // rhythm as the beam, so light and line agree.
                     // Small numbers: this is a pool on the wall, not
                     // a searchlight over the map.
-                    pool.intensity = 5f + 3f * Mathf.PerlinNoise(Time.time * 26f, 3.7f);
+                    pool.intensity = (5f + 3f * Mathf.PerlinNoise(Time.time * 26f, 3.7f)) * Bfg10kScale;
                 }
             }
 
