@@ -1170,6 +1170,15 @@ public abstract class Buttons
 
             new()
             {
+                    buttonText    = "Dark Ages Flail",
+                    enableMethod  = ConsoleAssetPages.SpawnFlail,
+                    disableMethod = ConsoleAssetPages.RemoveFlail,
+                    displayText   = ConsoleAssetPages.FlailDisplay,
+                    toolTip       = "Dark Ages flail on your RIGHT hand - the spiked ball swings on a real physics chain off the model's own bones: it lags, whips, goes taut and bounces off the floor. Swing the ball into a player: crushed flat for a beat, then flung (silkick, admin-gated like the Scythe).",
+            },
+
+            new()
+            {
                     buttonText    = "Keyboard Sword",
                     enableMethod  = ConsoleAssetPages.SpawnKbSword,
                     disableMethod = ConsoleAssetPages.RemoveKbSword,

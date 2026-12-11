@@ -8363,6 +8363,11 @@ public abstract class ConsoleAssetPages
         kbSwordAssetId   = -1;
         kbWindAssetId    = -1;
 
+        // The flail is room-bound the same way: the id goes with the room
+        // that held the asset, or its spawn guard blocks the next room's
+        // spawn (the rope watcher dies on its own when Alive turns false).
+        flailAssetId = -1;
+
         // The shotgun and the demons it hunts are room-bound too: the
         // id, the kick/flash state and every hit point table go with
         // the room that held the assets.
@@ -8902,6 +8907,555 @@ public abstract class ConsoleAssetPages
 
             yield return null;
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // Dark Ages flail - bundles/riftix_flail, built by Assets/BuildFlail
+    // Bundle in the 6000.2.9f1 bundle project. Right-hand weapon: the
+    // handle rides the palm, and the fourteen link chain plus the spiked
+    // ball are driven every frame off the model's OWN bone chain by a
+    // verlet rope (WatchFlailRope) - the ball lags behind the fist,
+    // swings in arcs, goes taut and slack, and bounces off the floor
+    // like a real flail instead of being glued to your wrist. Swing the
+    // ball into another player: they are crushed FLAT for a beat, then
+    // run through the networked silkick - the exact command the admin
+    // kick gun uses, so receivers apply Console's own rules (an admin
+    // target is protected unless the sender is a super admin). The gate
+    // is CanSpawn at spawn time plus the admin re-check in the watcher:
+    // this is moderation, not a toy for everyone, and the 2.5 s
+    // cooldown stops a ball resting on someone from sweeping the room.
+    // Same Console asset run as the scythe (spawn, colliders out,
+    // right-hand anchor, world-space palm fit, 12 s re-fit).
+    // ---------------------------------------------------------------------
+
+    private const string FlailBundle = "riftix_flail";
+    private const string FlailAsset  = "FlailRiftix";
+
+    // BindObject's anchor slots: 0 head, 1 left hand, 2 right hand, 3 body.
+    private const int FlailAnchor = 2;
+
+    // How much slack the ball gets around a head (over its own radius),
+    // and the pause between crushes (a ball resting on someone cannot
+    // machine-gun the room out).
+    private const float FlailHitReach     = 0.45f;
+    private const float FlailKickCooldown = 2.5f;
+
+    // Rope tuning: heavy enough that the ball HANGS and whips instead of
+    // floating, damped enough that it settles rather than vibrating, and
+    // iterated enough that the chain never visibly stretches past its
+    // bind-pose length when the fist snaps to a stop.
+    private const float FlailGravity  = -13f;
+    private const float FlailDamping  = 0.99f;
+    private const int   FlailIters    = 3;
+    private const int   FlailSubsteps = 2;
+
+    private static int flailAssetId = -1;
+
+    public static string FlailDisplay()
+    {
+        ButtonInfo button = Buttons.GetIndex("Dark Ages Flail");
+
+        return
+                $"Dark Ages Flail: {(button != null && button.enabled
+                                             ? "<color=green>ON</color>"
+                                             : "<color=red>OFF</color>")}";
+    }
+
+    public static void SpawnFlail()
+    {
+        if (!CanSpawn(out string reason))
+        {
+            SetSwitchOff("Dark Ages Flail");
+
+            if (!Preferences.RestoringButtonStates)
+                NotifiLib.SendNotification(reason);
+
+            return;
+        }
+
+        if (flailAssetId >= 0)
+            return;
+
+        flailAssetId = GTConsole.GetFreeAssetID();
+
+        // Same run as the scythe: spawn, colliders out - a held collider
+        // lets you climb your own gear - right-hand anchor, placeholder
+        // zero pose (FitOneCat's trick - the anchored zero lands in the
+        // palm).
+        GTConsole.ExecuteCommand("asset-spawn", ReceiverGroup.All, FlailBundle, FlailAsset,
+                flailAssetId);
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, flailAssetId);
+        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, flailAssetId, FlailAnchor,
+                PhotonNetwork.LocalPlayer.ActorNumber);
+        GTConsole.ExecuteCommand("asset-setlocalposition", ReceiverGroup.All, flailAssetId,
+                Vector3.zero);
+        GTConsole.ExecuteCommand("asset-setlocalrotation", ReceiverGroup.All, flailAssetId,
+                Quaternion.identity);
+
+        NotifiLib.SendNotification("Dark Ages flail on. Swing the ball at a player to crush them flat and fling them.");
+
+        CoroutineManager.Instance.StartCoroutine(WatchFlailRope(flailAssetId));
+        CoroutineManager.Instance.StartCoroutine(ResendFlail());
+        CoroutineManager.Instance.StartCoroutine(FitFlail());
+    }
+
+    public static void RemoveFlail()
+    {
+        DestroyAsset(flailAssetId);
+
+        flailAssetId = -1;
+    }
+
+    // The bundle lands asynchronously: anyone still downloading when the
+    // spawn went out would drop the follow-up commands (Console waits ten
+    // seconds for the asset), so re-send the anchor once everyone has had
+    // twelve seconds to catch up. The anchor goes first: BindObject
+    // re-parents, so the zero pose must land after it rather than be
+    // re-parented away.
+    private static IEnumerator ResendFlail()
+    {
+        int id = flailAssetId;
+
+        yield return new WaitForSeconds(12f);
+
+        if (!Alive(id) || flailAssetId != id)
+            yield break;
+
+        GTConsole.ExecuteCommand("asset-destroycolliders", ReceiverGroup.All, id);
+        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, id, FlailAnchor,
+                PhotonNetwork.LocalPlayer.ActorNumber);
+        CoroutineManager.Instance.StartCoroutine(FitFlail());
+    }
+
+    // Same world-space fit as the scythe and the sword, on the RIGHT
+    // hand: lift the origin until the Grip marker (the handle's centre)
+    // sits in the palm, and turn the model to face where you look. The
+    // grip-from-bottom is measured from the marker and the model's own
+    // bounds at fit time - nothing baked - and the ball already hangs
+    // below the handle from the bundle's rest pose, so the flail dangles
+    // from the fist the moment it lands.
+    private static IEnumerator FitFlail()
+    {
+        int assetId = flailAssetId;
+
+        float giveUp = Time.time + 15f;
+
+        while (!Alive(assetId) && Time.time < giveUp)
+            yield return null;
+
+        if (!Alive(assetId) || flailAssetId != assetId)
+            yield break;
+
+        yield return null;
+        yield return null;
+
+        VRRig localRig = VRRig.LocalRig;
+
+        if (localRig == null || localRig.headMesh == null ||
+            localRig.rightHandTransform == null || localRig.rightHandTransform.parent == null)
+            yield break;
+
+        Transform hand = localRig.rightHandTransform.parent;
+        Transform head = localRig.headMesh.transform;
+
+        Quaternion worldRotation = Quaternion.Euler(0f, head.eulerAngles.y + 180f, 0f);
+
+        Transform root = GTConsole.ConsoleAssets[assetId].AssetObject.transform;
+        Transform grip = root.Find("Grip");
+
+        // How far the grip sits up the model from its bottom: the marker's
+        // local Y plus half the local height (the wrapper origin IS the
+        // bounds centre, so the bottom sits half a height below it).
+        float gripLocalY       = grip != null ? root.InverseTransformPoint(grip.position).y : 0f;
+        float gripFromBottom   = gripLocalY + LocalHeight(assetId) * 0.5f;
+        Vector3 worldCentre    = hand.position +
+                                 Vector3.up * (LocalHeight(assetId) * 0.5f - gripFromBottom);
+
+        FitOneCat(assetId, hand, worldCentre, worldRotation);
+    }
+
+    // The rope: wait for the flail (and the fit, which runs on the same
+    // two-frame delay), capture the chain's bind pose ONCE - ordered bone
+    // chain, segment lengths, rest directions and rotations - then every
+    // frame integrate a verlet rope from the handle's attach point,
+    // re-impose the segment lengths so the chain never stretches, bounce
+    // the ball off the floor, and write the result back into the model's
+    // own bones so the skinned chain mesh follows. The ball's world point
+    // doubles as the hit probe: near another player's head, crush them
+    // flat and silkick them.
+    private static IEnumerator WatchFlailRope(int assetId)
+    {
+        // The bundle lands asynchronously: Alive is false the instant
+        // this starts (Unity runs it to its first yield on the spot), so
+        // wait for the flail, then give the fit time to land before the
+        // bind pose is measured.
+        float giveUp = Time.time + 12f;
+
+        while (!Alive(assetId) && Time.time < giveUp)
+            yield return null;
+
+        if (!Alive(assetId))
+            yield break;
+
+        yield return new WaitForSeconds(0.5f);
+
+        if (!Alive(assetId) || flailAssetId != assetId)
+            yield break;
+
+        Transform root = GTConsole.ConsoleAssets[assetId].AssetObject.transform;
+
+        // The rip ships three skinned meshes: handle, chain, ball.
+        SkinnedMeshRenderer chainSkin = null;
+        SkinnedMeshRenderer ballSkin  = null;
+
+        foreach (SkinnedMeshRenderer skin in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+        {
+            string lower = skin.name.ToLowerInvariant();
+
+            if (lower.Contains("sphere"))
+                ballSkin = skin;
+            else if (lower.Contains("chain") || lower.Contains("links"))
+                chainSkin = skin;
+        }
+
+        if (chainSkin == null || ballSkin == null)
+        {
+            UnityEngine.Debug.Log("[RIFTIX] Flail rope: skins missing chain=" +
+                    (chainSkin != null) + " ball=" + (ballSkin != null) + " - rigid fallback");
+
+            yield break;
+        }
+
+        // Unique bones of both meshes, ordered from the handle outward:
+        // the root is the bone whose parent is NOT one of us, then each
+        // next bone is the nearest unused one - a linear chain walked by
+        // proximity, immune to whatever order the importer laid them in.
+        List<Transform> pool = new();
+
+        void Offer(Transform bone)
+        {
+            if (bone != null && !pool.Contains(bone))
+                pool.Add(bone);
+        }
+
+        foreach (Transform bone in chainSkin.bones)
+            Offer(bone);
+
+        foreach (Transform bone in ballSkin.bones)
+            Offer(bone);
+
+        if (pool.Count < 2)
+        {
+            UnityEngine.Debug.Log("[RIFTIX] Flail rope: only " + pool.Count +
+                    " bones - rigid fallback");
+
+            yield break;
+        }
+
+        // The anchor: the pooled bone whose own parent is OUTSIDE the
+        // pool - the handle's bone (Flail_ARM). The rope must hang from
+        // the HANDLE, not from whatever sits above it: picking the
+        // parent here instead would anchor the flail at the model's
+        // root and let the handle itself dangle on the rope.
+        Transform attach = null;
+
+        foreach (Transform bone in pool)
+        {
+            if (bone.parent != null && !pool.Contains(bone.parent))
+            {
+                attach = bone;
+
+                break;
+            }
+        }
+
+        if (attach == null)
+        {
+            UnityEngine.Debug.Log("[RIFTIX] Flail rope: no rigid anchor - rigid fallback");
+
+            yield break;
+        }
+
+        List<Transform> bones = new();
+        List<Vector3>   rest  = new();
+
+        // Root: the pooled bone closest to the ANCHOR (its child - the
+        // chain's first link, sitting ON the handle's tip). The anchor
+        // itself is excluded: it is the fist's own bone and stays rigid.
+        Transform best = null;
+        float     bestD = float.MaxValue;
+
+        foreach (Transform bone in pool)
+        {
+            if (bone == attach)
+                continue;
+
+            float d = (bone.position - attach.position).sqrMagnitude;
+
+            if (d < bestD)
+            {
+                bestD = d;
+                best  = bone;
+            }
+        }
+
+        if (best == null)
+        {
+            UnityEngine.Debug.Log("[RIFTIX] Flail rope: no chain root - rigid fallback");
+
+            yield break;
+        }
+
+        bones.Add(best);
+        rest.Add(best.position);
+        pool.Remove(best);
+
+        while (pool.Count > 0)
+        {
+            Transform last = bones[bones.Count - 1];
+            Transform next = null;
+            float     nd   = float.MaxValue;
+
+            foreach (Transform bone in pool)
+            {
+                float d = (bone.position - last.position).sqrMagnitude;
+
+                if (d < nd)
+                {
+                    nd   = d;
+                    next = bone;
+                }
+            }
+
+            bones.Add(next);
+            rest.Add(next.position);
+            pool.Remove(next);
+        }
+
+        // The attach point: the chain's root position, held rigidly in
+        // the PARENT bone's frame - the fist moves it, the rope hangs
+        // from it, and the first link pivots around it.
+        Vector3 attachLocal = attach.InverseTransformPoint(rest[0]);
+
+        int n = bones.Count;
+
+        // Segment lengths from the bind pose, rest directions and
+        // rotations for the write-back (a bone's world rotation each
+        // frame = its bind rotation turned by how far its segment swung).
+        float[]       seg   = new float[n - 1];
+        Vector3[]     dirR  = new Vector3[n - 1];
+        Quaternion[]  rotR  = new Quaternion[n];
+        Vector3[]     pos   = new Vector3[n];
+        Vector3[]     prev  = new Vector3[n];
+
+        for (int i = 0; i < n; i++)
+        {
+            pos[i]  = rest[i];
+            prev[i] = rest[i];
+            rotR[i] = bones[i].rotation;
+
+            if (i > 0)
+            {
+                seg[i - 1]  = Vector3.Distance(rest[i], rest[i - 1]);
+                dirR[i - 1] = (rest[i] - rest[i - 1]).normalized;
+            }
+        }
+
+        // The ball's own radius, for the floor bounce and the reach.
+        float ballR = 0.1f;
+
+        foreach (Renderer renderer in ballSkin.GetComponentsInChildren<Renderer>(true))
+            ballR = Mathf.Max(ballR,
+                    Mathf.Max(renderer.bounds.extents.x,
+                              Mathf.Max(renderer.bounds.extents.y, renderer.bounds.extents.z)));
+
+        UnityEngine.Debug.Log("[RIFTIX] Flail rope: bones=" + n + " attach=" + attach.name +
+                " seg0=" + (n > 1 ? seg[0] : 0f).ToString("F3") +
+                " ballR=" + ballR.ToString("F3"));
+
+        float nextKick = 0f;
+        float hitRadius = ballR + FlailHitReach;
+        float hitRadius2 = hitRadius * hitRadius;
+
+        while (Alive(assetId) && flailAssetId == assetId)
+        {
+            float dt = Mathf.Min(Time.deltaTime, 0.033f);
+            float sub = dt / FlailSubsteps;
+
+            Vector3 anchor = attach.TransformPoint(attachLocal);
+
+            for (int s = 0; s < FlailSubsteps; s++)
+            {
+                // Integrate: verlet with damping and gravity. The anchor
+                // skips this - it rides the fist - and its motion enters
+                // through the constraints below, which is what flings the
+                // ball when you snap your wrist.
+                for (int i = 1; i < n; i++)
+                {
+                    Vector3 p = pos[i];
+                    Vector3 v = (p - prev[i]) * FlailDamping;
+
+                    prev[i] = p;
+                    pos[i]  = p + v + Vector3.up * (FlailGravity * sub * sub);
+                }
+
+                // Re-impose the segment lengths, nearest the fist first
+                // so the correction propagates outward: a rope, never a
+                // rubber band.
+                for (int it = 0; it < FlailIters; it++)
+                {
+                    Vector3 from = anchor;
+
+                    for (int i = 1; i < n; i++)
+                    {
+                        Vector3 d = pos[i] - from;
+                        float   l = d.magnitude;
+
+                        if (l > seg[i - 1] && l > 0.00001f)
+                            pos[i] = from + d * (seg[i - 1] / l);
+
+                        from = pos[i];
+                    }
+                }
+
+                // The floor: the ball rests ON it instead of sinking
+                // through, and the bounce kills the vertical velocity
+                // while keeping most of the horizontal swing.
+                Vector3 ballP = pos[n - 1];
+
+                if (Physics.Raycast(ballP + Vector3.up * (ballR + 0.25f), Vector3.down,
+                        out RaycastHit floor, ballR + 0.5f))
+                {
+                    float depth = (ballP.y - ballR) - floor.point.y;
+
+                    if (depth < 0f)
+                    {
+                        ballP.y -= depth;
+
+                        Vector3 v = ballP - prev[n - 1];
+
+                        v.y = Mathf.Abs(v.y) * 0.25f;
+                        v.x *= 0.75f;
+                        v.z *= 0.75f;
+
+                        pos[n - 1]  = ballP;
+                        prev[n - 1] = ballP - v;
+                    }
+                }
+            }
+
+            // Write the rope into the model's own bones: the first link
+            // stays ON the attach point (its segment turns toward the
+            // next joint), every free joint takes its simulated point,
+            // and each bone's rotation is its bind rotation turned by
+            // the swing of its own segment - the skinned chain mesh
+            // follows, links and all.
+            {
+                Vector3 anchorDir = (pos[1] - anchor).normalized;
+                Quaternion turn0 = Quaternion.FromToRotation(dirR[0], anchorDir);
+
+                bones[0].SetPositionAndRotation(anchor, turn0 * rotR[0]);
+
+                for (int i = 1; i < n; i++)
+                {
+                    Vector3 segment = i < n - 1
+                            ? (pos[i + 1] - pos[i]).normalized
+                            : (pos[i] - pos[i - 1]).normalized;
+                    Vector3 restSeg = i < n - 1 ? dirR[i] : dirR[i - 1];
+
+                    Quaternion turn = Quaternion.FromToRotation(restSeg, segment);
+
+                    bones[i].SetPositionAndRotation(pos[i], turn * rotR[i]);
+                }
+            }
+
+            // The swing: the BALL is the weapon. Near another player's
+            // head, crush them flat for a beat and then silkick - admin
+            // re-checked on the hit itself, 2.5 s between crushes.
+            if (HamburburData.LocalAdminAccess && Time.time >= nextKick)
+            {
+                Vector3 ballPoint = pos[n - 1];
+
+                foreach (VRRig rig in VRRigCache.ActiveRigs)
+                {
+                    if (rig == null || rig == VRRig.LocalRig || rig.Creator == null)
+                        continue;
+
+                    Vector3 target = rig.headMesh != null
+                                             ? rig.headMesh.transform.position
+                                             : rig.transform.position;
+
+                    if ((ballPoint - target).sqrMagnitude > hitRadius2)
+                        continue;
+
+                    nextKick = Time.time + FlailKickCooldown;
+
+                    CoroutineManager.Instance.StartCoroutine(CrushThenKick(rig));
+                    NotifiLib.SendNotification("Crushed " + rig.Creator.NickName);
+
+                    break;
+                }
+            }
+
+            yield return null;
+        }
+    }
+
+    // Crush flat, then fling: the victim's rig squashes to a pancake
+    // over a fifth of a second (LOCAL visual only - the room never sees
+    // it), holds while the silkick goes out, then springs back. The kick
+    // lands while they are flat, so the fling drags a pancake across the
+    // floor. Every step re-checks the rig still exists - a player who
+    // left mid-crush must not leave a squashed ghost behind.
+    private static IEnumerator CrushThenKick(VRRig rig)
+    {
+        if (rig == null)
+            yield break;
+
+        Transform body     = rig.transform;
+        Vector3   original = body.localScale;
+        Vector3   flat     = new Vector3(original.x * 1.8f, original.y * 0.12f,
+                                         original.z * 1.8f);
+
+        const float down = 0.22f;
+        const float hold = 0.5f;
+        const float back = 0.3f;
+
+        for (float t = 0f; t < down; t += Time.deltaTime)
+        {
+            if (rig == null)
+                yield break;
+
+            body.localScale = Vector3.Lerp(original, flat, t / down);
+
+            yield return null;
+        }
+
+        if (rig == null)
+            yield break;
+
+        body.localScale = flat;
+
+        yield return new WaitForSeconds(hold);
+
+        if (rig == null)
+            yield break;
+
+        if (rig.Creator != null && HamburburData.LocalAdminAccess)
+            GTConsole.ExecuteCommand("silkick", ReceiverGroup.All, rig.Creator.UserId);
+
+        for (float t = 0f; t < back; t += Time.deltaTime)
+        {
+            if (rig == null)
+                yield break;
+
+            body.localScale = Vector3.Lerp(flat, original, t / back);
+
+            yield return null;
+        }
+
+        if (rig != null)
+            body.localScale = original;
     }
 
     // ---------------------------------------------------------------------
