@@ -11382,6 +11382,13 @@ public abstract class ConsoleAssetPages
     private const float Bfg10kShotGlow  = 3.40f;
     private const float Bfg10kShotCore  = 1.10f;
 
+    // Nothing within this of the mouth may end the beam: the barrel
+    // itself, its own FX, any collider riding alongside the muzzle.
+    // Real walls sit metres clear of a thirty metre gun's tip, so a
+    // hit inside this radius is the gun meeting itself, not the shot
+    // meeting the world.
+    private const float Bfg10kMuzzleClear = 3f;
+
     // The charge orb: born at the muzzle, swells from a bead past
     // five metres over the ten seconds - sized for the thirty metre
     // gun, and readable from where you watch it sixteen metres back.
@@ -12231,9 +12238,20 @@ public abstract class ConsoleAssetPages
         float   shotAt  = Bfg10kShotRange;
         bool    struck  = false;
 
-        foreach (RaycastHit wall in Physics.RaycastAll(muzzle, shotDir, Bfg10kShotRange))
+        // Triggers do NOT stop it. The Critter map is threaded with
+        // invisible trigger volumes - the TeleportNodes among them -
+        // and the raycast used to end the beam on the first one it
+        // met, which is why the shot came out as a stub instead of
+        // the long line. Trigger colliders are excluded outright,
+        // gun geometry is skipped, and anything within a couple of
+        // metres of the mouth is the barrel's own volume, not a wall.
+        foreach (RaycastHit wall in Physics.RaycastAll(muzzle, shotDir, Bfg10kShotRange,
+                         Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
         {
             if (wall.transform == gun || wall.transform.IsChildOf(gun))
+                continue;
+
+            if (wall.distance < Bfg10kMuzzleClear)
                 continue;
 
             if (wall.distance < shotAt)
@@ -12373,10 +12391,10 @@ public abstract class ConsoleAssetPages
 
             if (length > 0.05f)
             {
-                // The same crackle the BFG 9000's zap rides: widths
-                // jitter on Perlin so the line reads as current in
-                // the air rather than a rigid bar.
-                float crackle = 0.8f + 0.4f * Mathf.PerlinNoise(Time.time * 30f, gunId * 7.3f);
+                // ONE steady line - same reasoning as the shot: the
+                // 30 Hz width jitter that ran here chopped the
+                // lock-on into dashes. Slow breath only.
+                float crackle = 1f + 0.05f * Mathf.Sin(Time.time * 2.1f);
 
                 beam.transform.position = from + span * 0.5f;
                 beam.transform.rotation = Quaternion.LookRotation(span / length);
@@ -12400,8 +12418,12 @@ public abstract class ConsoleAssetPages
 
                     surge.transform.localPosition = Vector3.forward * (length * (run - 0.5f));
 
-                    float knot = Bfg10kBeamCore * (1.5f + 0.5f * Mathf.Sin(Time.time * 40f));
-                    surge.transform.localScale = new Vector3(knot, knot, length * 0.08f + 1.5f);
+                    // Same knot rule as the shot: fixed width, short
+                    // cap - current inside the one line, never a
+                    // second beam riding alongside it.
+                    float knot = Bfg10kBeamCore * 1.45f;
+                    surge.transform.localScale =
+                            new Vector3(knot, knot, Mathf.Min(length * 0.06f + 1.2f, 5f));
                 }
 
                 if (core != null)
@@ -12555,7 +12577,12 @@ public abstract class ConsoleAssetPages
 
             if (length > 0.05f)
             {
-                float crackle = 0.8f + 0.4f * Mathf.PerlinNoise(Time.time * 26f, gunId * 5.1f);
+                // ONE steady line. The old 26 Hz width jitter made
+                // the beam shimmer apart into dashes, so it read as
+                // a shot, then another shot, instead of a single
+                // long beam. A slow 5 % breath keeps it alive
+                // without ever breaking the line.
+                float crackle = 1f + 0.05f * Mathf.Sin(Time.time * 1.6f);
 
                 beam.transform.position = from + span * 0.5f;
                 beam.transform.rotation = Quaternion.LookRotation(span / length);
@@ -12579,8 +12606,16 @@ public abstract class ConsoleAssetPages
 
                     surge.transform.localPosition = Vector3.forward * (length * (run - 0.5f));
 
-                    float knot = Bfg10kShotCore * (1.5f + 0.5f * Mathf.Sin(Time.time * 40f));
-                    surge.transform.localScale = new Vector3(knot, knot, length * 0.08f + 2f);
+                    // A short bright knot RUNNING the line, not a
+                    // second beam. It used to be sized off the beam
+                    // length - twenty-six metres on a three hundred
+                    // metre shot - and pulsed at 40 Hz, which is
+                    // precisely what "it shot, then it shot again"
+                    // looks like. Fixed size now, capped short, so
+                    // it reads as current travelling the one line.
+                    float knot = Bfg10kShotCore * 1.45f;
+                    surge.transform.localScale =
+                            new Vector3(knot, knot, Mathf.Min(length * 0.04f + 1.5f, 7f));
                 }
 
                 if (flare != null)
