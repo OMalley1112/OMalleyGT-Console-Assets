@@ -11986,9 +11986,16 @@ public abstract class ConsoleAssetPages
 
             if (bfg10kOrbPulseMat != null)
             {
-                Color waveColour = bfg10kOrbPulseMat.color;
-                bfg10kOrbPulseMat.color = new Color(waveColour.r, waveColour.g, waveColour.b,
-                        0.3f * (1f - phase));
+                // Same camera fade as the beams: the shell reaches
+                // twelve metres across by the end of the charge, and
+                // point blank it would paint the sky green on its
+                // own. Distance to the shell picks the alpha.
+                float shellRadius = bfg10kOrbPulse.transform.lossyScale.x * 0.5f;
+
+                Bfg10kFadeSheath(bfg10kOrbPulseMat,
+                        bfg10kOrbPulse.transform.position,
+                        bfg10kOrbPulse.transform.position,
+                        shellRadius, 0.3f * (1f - phase));
             }
         }
     }
@@ -12421,8 +12428,14 @@ public abstract class ConsoleAssetPages
 
                 if (flareMat != null)
                 {
-                    Color flareColour = flareMat.color;
-                    flareMat.color = new Color(flareColour.r, flareColour.g, flareColour.b,
+                    // Same camera fade as the sheath: a three metre
+                    // flare in your face painted the sky green too.
+                    // Distance to the hit point picks the alpha.
+                    float flareRadius = flare != null
+                                                    ? flare.transform.localScale.x * 0.5f
+                                                    : 1.6f;
+
+                    Bfg10kFadeSheath(flareMat, to, to, flareRadius,
                             0.5f + 0.3f * Mathf.PerlinNoise(Time.time * 20f, 8.2f));
                 }
 
