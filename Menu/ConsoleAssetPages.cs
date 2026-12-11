@@ -11672,11 +11672,29 @@ public abstract class ConsoleAssetPages
     // swells with the clock, and ten seconds flat the gun fires
     // itself - the BFG 9000's tick shape with a slower trigger on
     // the end. The beam coroutines own their own geometry.
+    // Signature of everything the BFG currently has in the room,
+    // logged only when it CHANGES - so the log shows the exact
+    // lifecycle (orb born, charge dropped, beam born, beam swept)
+    // without spamming, and proves whether anything is still alive
+    // while the screen is green.
+    private static string bfg10kLastState;
+
     public static void Bfg10kTick()
     {
         // Safety net FIRST, before any state check: orphans die
         // here even when the gun is gone or the id was reset.
         SweepBfg10kFx();
+
+        string state = "orb=" + (bfg10kOrb != null) +
+                       " charging=" + bfg10kCharging +
+                       " fx=" + bfg10kFxBorn.Count +
+                       " flash=" + (ssgFlash != null);
+
+        if (state != bfg10kLastState)
+        {
+            bfg10kLastState = state;
+            UnityEngine.Debug.Log("[RIFTIX] BFG10k state " + state);
+        }
 
         if (bfg10kAssetId < 0)
         {
@@ -11828,19 +11846,103 @@ public abstract class ConsoleAssetPages
     // beam line: full sheath a couple of widths away, nothing once
     // the camera is inside the tube - the white core still shows
     // from in there, and from a distance nothing changed.
+    // Where the eye is, resolved once and re-checked only when the
+    // cached source dies. Camera.main is the right answer whenever it
+    // gives one - but a rig that leaves the camera untagged answers
+    // null FOREVER, and the fade used to read that as "no fade", i.e.
+    // full alpha. Every distance fade in the BFG was therefore a
+    // no-op and the beam washed the screen green however much was
+    // tuned. The chain now runs main camera -> the local rig's own
+    // head (always there in GT, and exactly the eye) -> any enabled
+    // camera, and a caller that still gets nothing HIDES the surface
+    // instead of showing it at full strength.
+    private static Camera bfg10kEyeCam;
+    private static bool   bfg10kEyeLogged;
+
+    private static bool Bfg10kEye(out Vector3 eye)
+    {
+        Camera cam = Camera.main;
+
+        if (cam != null)
+        {
+            eye = cam.transform.position;
+
+            if (!bfg10kEyeLogged)
+            {
+                bfg10kEyeLogged = true;
+                UnityEngine.Debug.Log("[RIFTIX] BFG10k fade eye = Camera.main '" + cam.name + "'");
+            }
+
+            return true;
+        }
+
+        VRRig rig = VRRig.LocalRig;
+
+        if (rig != null && rig.headMesh != null)
+        {
+            eye = rig.headMesh.transform.position;
+
+            if (!bfg10kEyeLogged)
+            {
+                bfg10kEyeLogged = true;
+                UnityEngine.Debug.Log("[RIFTIX] BFG10k fade eye = local rig head " +
+                        "(Camera.main answered NULL)");
+            }
+
+            return true;
+        }
+
+        // Last resort: any live camera, found once and reused.
+        if (bfg10kEyeCam == null)
+        {
+            foreach (Camera candidate in Camera.allCameras)
+            {
+                if (candidate != null && candidate.isActiveAndEnabled)
+                {
+                    bfg10kEyeCam = candidate;
+                    break;
+                }
+            }
+        }
+
+        if (bfg10kEyeCam != null)
+        {
+            eye = bfg10kEyeCam.transform.position;
+
+            if (!bfg10kEyeLogged)
+            {
+                bfg10kEyeLogged = true;
+                UnityEngine.Debug.Log("[RIFTIX] BFG10k fade eye = fallback camera '" +
+                        bfg10kEyeCam.name + "' (Camera.main and local rig both NULL)");
+            }
+
+            return true;
+        }
+
+        eye = default;
+
+        if (!bfg10kEyeLogged)
+        {
+            bfg10kEyeLogged = true;
+            UnityEngine.Debug.Log("[RIFTIX] BFG10k fade eye = NONE, beam surfaces stay hidden");
+        }
+
+        return false;
+    }
+
     private static void Bfg10kFadeSheath(Material sheath, Vector3 from, Vector3 to,
             float width, float alpha)
     {
         if (sheath == null)
             return;
 
-        Camera cam = Camera.main;
+        // Fail SAFE: with no eye to measure from the surface stays
+        // invisible. Falling back to full alpha here is exactly what
+        // painted the screen green.
+        float fade = 0f;
 
-        float fade = 1f;
-
-        if (cam != null)
+        if (Bfg10kEye(out Vector3 eye))
         {
-            Vector3 eye   = cam.transform.position;
             Vector3 span  = to - from;
             float   len2  = span.sqrMagnitude;
             float   t     = len2 > 0.0001f
@@ -12151,6 +12253,15 @@ public abstract class ConsoleAssetPages
                     new ParticleSystem.MinMaxCurve(4f, 11f),
                     new ParticleSystem.MinMaxCurve(0.20f, 0.55f), 0.5f, 0.5f, false);
         }
+
+        // One line per shot in the game log: where the beam went and
+        // which eye the fades are measuring from. If the screen still
+        // goes green this line says whether any beam even existed.
+        Bfg10kEye(out Vector3 fireEye);
+
+        UnityEngine.Debug.Log("[RIFTIX] BFG10k fire len=" + shotAt.ToString("F1") +
+                " struck=" + struck + " muzzle=" + muzzle.ToString("F1") +
+                " end=" + shotEnd.ToString("F1") + " eye=" + fireEye.ToString("F1"));
 
         CoroutineManager.Instance.StartCoroutine(
                 Bfg10kShot(muzzle, shotEnd, struck, bfg10kAssetId));
