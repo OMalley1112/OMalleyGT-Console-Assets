@@ -11426,9 +11426,16 @@ public abstract class ConsoleAssetPages
     private static Quaternion bfg10kPlacedRot;
 
     // The charge orb itself: a child of the gun, so it dies with the
-    // gun; the point light rides the same object.
+    // gun; the point light rides the same object. The charge VFX
+    // (pulse shell + sparks) are children of the ORB, so the cleanup
+    // that kills the orb takes them too.
     private static GameObject bfg10kOrb;
     private static Light      bfg10kOrbLight;
+
+    // Ramp targets for those, animated every frame in GrowOrb.
+    private static GameObject      bfg10kOrbPulse;
+    private static Material        bfg10kOrbPulseMat;
+    private static ParticleSystem  bfg10kOrbSparks;
 
     // Lock-on beams standing in the room, kept so DropBfg10kFX can
     // take them down with the gun that fired them - the BFG 9000's
@@ -11791,8 +11798,10 @@ public abstract class ConsoleAssetPages
                                     : Vector3.Distance(eye, from);
 
             // Zero at the tube's surface, full once the camera is
-            // two and a half widths clear of it.
-            fade = Mathf.Clamp01((dist - width) / (width * 1.5f + 0.0001f));
+            // three and a half widths clear of it - a deliberately
+            // wide kill zone: a beam seen from point blank painted
+            // the whole sky solid green.
+            fade = Mathf.Clamp01((dist - width) / (width * 2.5f + 0.0001f));
         }
 
         Color baseColour = sheath.color;
@@ -11845,6 +11854,70 @@ public abstract class ConsoleAssetPages
         bfg10kOrb      = orb;
         bfg10kOrbLight = light;
 
+        // Charge VFX, both parented to the orb so one Destroy takes
+        // the lot: a pulse shell that rolls off the sphere twice a
+        // second, and green sparks that crackle around it. The clock
+        // ramps both in GrowOrb - a few sparks at the start, a
+        // storm by the last second.
+        GameObject pulse = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Object.Destroy(pulse.GetComponent<Collider>());
+        pulse.name = "RIFTIX_Bfg10kPulse";
+        pulse.transform.SetParent(orb.transform, false);
+
+        Renderer pulseRenderer = pulse.GetComponent<Renderer>();
+
+        if (pulseRenderer != null)
+        {
+            Material pulseMat = FinaleTransparentMaterial(new Color(0.5f, 1f, 0.55f, 0.45f));
+
+            if (pulseMat != null)
+            {
+                SetFxMaterial(pulseRenderer, pulseMat);
+
+                bfg10kOrbPulse    = pulse;
+                bfg10kOrbPulseMat = pulseMat;
+            }
+            else
+            {
+                Object.Destroy(pulse);
+            }
+        }
+
+        GameObject sparksGo = new("RIFTIX_Bfg10kSparks");
+        sparksGo.transform.SetParent(orb.transform, false);
+
+        ParticleSystem sparks = sparksGo.AddComponent<ParticleSystem>();
+
+        ParticleSystem.MainModule sparksMain = sparks.main;
+        sparksMain.loop            = true;
+        sparksMain.playOnAwake     = true;
+        sparksMain.duration        = 1f;
+        sparksMain.startLifetime   = new ParticleSystem.MinMaxCurve(0.25f, 0.7f);
+        sparksMain.startSpeed      = new ParticleSystem.MinMaxCurve(0.8f, 3f);
+        sparksMain.startSize       = new ParticleSystem.MinMaxCurve(0.05f, 0.22f);
+        sparksMain.startColor      = new Color(0.6f, 1f, 0.55f, 0.95f);
+        sparksMain.simulationSpace = ParticleSystemSimulationSpace.World;
+        sparksMain.maxParticles    = 200;
+
+        ParticleSystem.EmissionModule sparksEmission = sparks.emission;
+        sparksEmission.rateOverTime = 0f;
+
+        ParticleSystem.ShapeModule sparksShape = sparks.shape;
+        sparksShape.shapeType = ParticleSystemShapeType.Sphere;
+        sparksShape.radius    = 0.35f;
+
+        ParticleSystemRenderer sparksRenderer = sparks.GetComponent<ParticleSystemRenderer>();
+
+        if (sparksRenderer != null)
+        {
+            Material sparkMat = FinaleTransparentMaterial(new Color(0.65f, 1f, 0.6f, 0.95f));
+
+            if (sparkMat != null)
+                SetFxMaterial(sparksRenderer, sparkMat);
+        }
+
+        bfg10kOrbSparks = sparks;
+
         Bfg10kGrowOrb(0f);
 
         GorillaTagger tagger = GorillaTagger.Instance;
@@ -11873,9 +11946,42 @@ public abstract class ConsoleAssetPages
         {
             // Bright enough to light the GUN green as it swells -
             // not the whole map: the old 9/18 threw green light over
-            // everything within eighteen metres of the muzzle.
-            bfg10kOrbLight.intensity = Mathf.Lerp(0.8f, 6f, k);
+            // everything within eighteen metres of the muzzle. The
+            // flicker wakes up over the last seconds so the final
+            // moments read as "about to go".
+            float flicker = 1f + (k * k) * 0.8f *
+                                    (Mathf.PerlinNoise(Time.time * 24f, 1.7f) - 0.5f);
+
+            bfg10kOrbLight.intensity = Mathf.Lerp(0.8f, 6f, k) * flicker;
             bfg10kOrbLight.range     = Mathf.Lerp(3f, 14f, k);
+        }
+
+        // The sparks ramp with the clock: a few crackling at the
+        // start, a storm by the last second, their swarm growing
+        // with the orb itself.
+        if (bfg10kOrbSparks != null)
+        {
+            ParticleSystem.EmissionModule emission = bfg10kOrbSparks.emission;
+            emission.rateOverTime = Mathf.Lerp(6f, 70f, k);
+
+            ParticleSystem.ShapeModule shape = bfg10kOrbSparks.shape;
+            shape.radius = Mathf.Lerp(0.35f, 2.5f, k);
+        }
+
+        // The pulse shell: one wave rolling off the orb every half
+        // second, fading as it expands - the classic charge-up ring.
+        if (bfg10kOrbPulse != null)
+        {
+            float phase = Mathf.Repeat((Time.time - bfg10kChargeStart) * 2f, 1f);
+
+            bfg10kOrbPulse.transform.localScale = Vector3.one * (1.15f + phase * 1.5f);
+
+            if (bfg10kOrbPulseMat != null)
+            {
+                Color waveColour = bfg10kOrbPulseMat.color;
+                bfg10kOrbPulseMat.color = new Color(waveColour.r, waveColour.g, waveColour.b,
+                        0.45f * (1f - phase));
+            }
         }
     }
 
@@ -11890,6 +11996,9 @@ public abstract class ConsoleAssetPages
 
         bfg10kOrb         = null;
         bfg10kOrbLight    = null;
+        bfg10kOrbPulse    = null;
+        bfg10kOrbPulseMat = null;
+        bfg10kOrbSparks   = null;
         bfg10kCharging    = false;
         bfg10kChargeStart = 0f;
     }
@@ -12022,7 +12131,10 @@ public abstract class ConsoleAssetPages
 
         if (glowRenderer != null)
         {
-            sheathMat = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.4f, 0.5f));
+            // Low alpha on purpose: at 0.5 a beam crossing the view
+            // washed the sky green. The fade below finishes the job
+            // up close.
+            sheathMat = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.4f, 0.35f));
 
             if (sheathMat != null)
                 SetFxMaterial(glowRenderer, sheathMat);
@@ -12042,6 +12154,26 @@ public abstract class ConsoleAssetPages
 
             if (material != null)
                 SetFxMaterial(coreRenderer, material);
+        }
+
+        // The current IN the line: a bright knot of energy running
+        // the beam from mouth to target over and over, so it reads
+        // as power flowing rather than a painted bar. A child of the
+        // beam, so it dies with it.
+        GameObject surge = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        Object.Destroy(surge.GetComponent<Collider>());
+        surge.transform.SetParent(beam.transform, false);
+
+        Renderer surgeRenderer = surge.GetComponent<Renderer>();
+
+        if (surgeRenderer != null)
+        {
+            Material material = FinaleOpaqueMaterial(new Color(0.95f, 1f, 0.8f));
+
+            if (material != null)
+                SetFxMaterial(surgeRenderer, material);
+            else
+                Object.Destroy(surge);
         }
 
         bfg10kBeams.Add(beam);
@@ -12073,7 +12205,19 @@ public abstract class ConsoleAssetPages
                 // Never solid green from in here: the sheath fades
                 // out as the eye approaches the line.
                 Bfg10kFadeSheath(sheathMat, from, target.position,
-                        Bfg10kBeamGlow * crackle, 0.5f);
+                        Bfg10kBeamGlow * crackle, 0.35f);
+
+                if (surge != null)
+                {
+                    // One knot a half second: mouth to target, then
+                    // back to the mouth for the next one.
+                    float run = Mathf.Repeat((Time.time - born) * 2f, 1f);
+
+                    surge.transform.localPosition = Vector3.forward * (length * (run - 0.5f));
+
+                    float knot = Bfg10kBeamCore * (1.5f + 0.5f * Mathf.Sin(Time.time * 40f));
+                    surge.transform.localScale = new Vector3(knot, knot, length * 0.08f + 1.5f);
+                }
 
                 if (core != null)
                 {
@@ -12113,7 +12257,10 @@ public abstract class ConsoleAssetPages
 
         if (glowRenderer != null)
         {
-            sheathMat = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.4f, 0.5f));
+            // Low alpha on purpose: at 0.5 a beam crossing the view
+            // washed the sky green. The fade below finishes the job
+            // up close.
+            sheathMat = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.4f, 0.25f));
 
             if (sheathMat != null)
                 SetFxMaterial(glowRenderer, sheathMat);
@@ -12156,7 +12303,60 @@ public abstract class ConsoleAssetPages
             pool.shadows    = LightShadows.None;
         }
 
+        // The current IN the line: a bright knot of energy running
+        // the beam from mouth to impact over and over, so it reads as
+        // power flowing rather than a painted bar. A child of the
+        // beam, so it dies with it.
+        GameObject surge = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        Object.Destroy(surge.GetComponent<Collider>());
+        surge.transform.SetParent(beam.transform, false);
+
+        Renderer surgeRenderer = surge.GetComponent<Renderer>();
+
+        if (surgeRenderer != null)
+        {
+            Material material = FinaleOpaqueMaterial(new Color(0.95f, 1f, 0.8f));
+
+            if (material != null)
+                SetFxMaterial(surgeRenderer, material);
+            else
+                Object.Destroy(surge);
+        }
+
+        // The hit flaring where the beam meets the wall: a green
+        // ball breathing on the impact point for as long as the beam
+        // burns - only born when there IS an impact, and killed with
+        // the gun through the FX list.
+        GameObject flare     = null;
+        Material  flareMat  = null;
+
+        if (struck)
+        {
+            flare = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            Object.Destroy(flare.GetComponent<Collider>());
+            flare.name = "RIFTIX_Bfg10kFlare";
+            flare.transform.position = to;
+
+            Renderer flareRenderer = flare.GetComponent<Renderer>();
+
+            if (flareRenderer != null)
+            {
+                flareMat = FinaleTransparentMaterial(new Color(0.55f, 1f, 0.55f, 0.7f));
+
+                if (flareMat != null)
+                    SetFxMaterial(flareRenderer, flareMat);
+                else
+                {
+                    Object.Destroy(flare);
+                    flare = null;
+                }
+            }
+        }
+
         bfg10kBeams.Add(beam);
+
+        if (flare != null)
+            bfg10kBeams.Add(flare);
 
         if (pool != null)
             bfg10kBeams.Add(pool.gameObject);
@@ -12184,7 +12384,34 @@ public abstract class ConsoleAssetPages
                 // Never solid green from in here: the sheath fades
                 // out as the eye approaches the line.
                 Bfg10kFadeSheath(sheathMat, from, to,
-                        Bfg10kShotGlow * crackle, 0.5f);
+                        Bfg10kShotGlow * crackle, 0.25f);
+
+                if (surge != null)
+                {
+                    // One knot a half second: mouth to impact, then
+                    // back to the mouth for the next one.
+                    float run = Mathf.Repeat((Time.time - born) * 2f, 1f);
+
+                    surge.transform.localPosition = Vector3.forward * (length * (run - 0.5f));
+
+                    float knot = Bfg10kShotCore * (1.5f + 0.5f * Mathf.Sin(Time.time * 40f));
+                    surge.transform.localScale = new Vector3(knot, knot, length * 0.08f + 2f);
+                }
+
+                if (flare != null)
+                {
+                    // The wall entry point breathing while the beam
+                    // burns into it.
+                    float breathe = 1f + 0.25f * Mathf.Sin(Time.time * 14f);
+                    flare.transform.localScale = Vector3.one * (3.2f * breathe);
+                }
+
+                if (flareMat != null)
+                {
+                    Color flareColour = flareMat.color;
+                    flareMat.color = new Color(flareColour.r, flareColour.g, flareColour.b,
+                            0.5f + 0.3f * Mathf.PerlinNoise(Time.time * 20f, 8.2f));
+                }
 
                 if (core != null)
                 {
@@ -12214,6 +12441,12 @@ public abstract class ConsoleAssetPages
         {
             bfg10kBeams.Remove(pool.gameObject);
             Object.Destroy(pool.gameObject);
+        }
+
+        if (flare != null)
+        {
+            bfg10kBeams.Remove(flare);
+            Object.Destroy(flare);
         }
     }
 
