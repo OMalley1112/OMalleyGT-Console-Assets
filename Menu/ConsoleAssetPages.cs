@@ -10823,7 +10823,7 @@ public abstract class ConsoleAssetPages
     // frees them with the burst object.
     // Blast at the muzzle. `scale` exists for the BFG 10000: the same
     // burst authored for a thirty metre gun reads as nothing on a
-    // hundred and fifty metre one, so speed, size and gravity all
+    // seventy metre one, so speed, size and gravity all
     // ride the gun's own scale and the cloud grows with the cannon.
     private static void BfgBlastBurst(Vector3 pos, float scale = 1f)
     {
@@ -11354,23 +11354,25 @@ public abstract class ConsoleAssetPages
 
     // What the BUNDLE was authored at. Every local coordinate inside
     // the prefab - the Muzzle child, the Pivot child, the body - is
-    // in these units, and Bfg10kScale turns them into the hundred
-    // and fifty metres you actually see. Keeping the two apart is
-    // what lets a thirty metre mesh stand as a hundred and fifty
-    // metre cannon without rebuilding the bundle: the mesh is scaled
-    // once through asset-setscale, and anything LOCAL (fallback
-    // muzzle, aim pivot) is multiplied by hand while anything WORLD
-    // (placement, beam widths) is simply written in metres.
+    // in these units, and Bfg10kScale turns them into the seventy
+    // metres you actually see. Keeping the two apart is what lets a
+    // thirty metre mesh stand as a seventy metre cannon without
+    // rebuilding the bundle: the mesh is scaled once through
+    // asset-setscale, and anything LOCAL (fallback muzzle, aim pivot)
+    // is multiplied by hand while anything WORLD (placement, beam
+    // widths) is simply written in metres.
     private const float Bfg10kMeshLen  = 30f;
     private const float Bfg10kMeshHalf = Bfg10kMeshLen * 0.5f;
 
-    // The stand, in metres - the gun you SEE. The model's height runs
+    // The stand, in metres - the gun you SEE. Seventy: big enough to
+    // dwarf the room, small enough that the whole turret reads in
+    // one glance from where you stand. The model's height runs
     // 0.2647 of its length (the Y bounds over the long axis), so
     // half-height is what lifts the base onto the ground the ray
     // finds instead of burying the gun to its middle. Ahead is
     // measured to the gun's CENTRE: half a barrel plus a metre of
     // clearance keeps your own collider out of its rear plate.
-    private const float Bfg10kLength   = 150f;
+    private const float Bfg10kLength   = 70f;
     private const float Bfg10kScale    = Bfg10kLength / Bfg10kMeshLen;
     private const float Bfg10kHalfLen  = Bfg10kLength * 0.5f;
     private const float Bfg10kHalfHigh = Bfg10kLength * 0.2647f;
@@ -11405,15 +11407,15 @@ public abstract class ConsoleAssetPages
     // itself, its own FX, any collider riding alongside the muzzle.
     // Real walls sit metres clear of the tip, so a hit inside this
     // radius is the gun meeting itself, not the shot meeting the
-    // world. Scaled with the gun - fifteen metres at a hundred and
-    // fifty - so the rule keeps the same meaning it had at thirty.
+    // world. Scaled with the gun - seven metres at seventy - so the
+    // rule keeps the same meaning it had at thirty.
     private const float Bfg10kMuzzleClear = 3f * Bfg10kScale;
 
     // The charge orb: born at the muzzle, swells from a bead past
     // five metres over the ten seconds - in PREFAB units, so the
-    // muzzle's scale turns that into three metres at the start and
-    // twenty-four at the peak on the hundred and fifty metre gun.
-    // Readable from where you watch it, a hundred and fifty back.
+    // muzzle's scale turns that into one and a half metres at the
+    // start and eleven at the peak on the seventy metre gun.
+    // Readable from where you watch it, thirty-six metres back.
     private const float Bfg10kOrbMin = 0.60f;
     private const float Bfg10kOrbMax = 4.80f;
 
@@ -11429,25 +11431,72 @@ public abstract class ConsoleAssetPages
     private static bool  bfg10kCharging;
     private static float bfg10kChargeStart;
 
-    // Joystick aim: the RIGHT stick yaws the standing gun about its
-    // turret line (the prefab's Pivot child, on the rotor group's
-    // centre). The root pivot is the model's bounds centre - a couple
-    // of metres off the rotor axis at thirty metres long - so the
-    // root slides AGAINST the turn: the turret's foot stays planted
-    // while the barrel sweeps around it. Pose sends are throttled to
-    // one every 0.15 s; the remembered pose takes every change, so
-    // the twelve second resend and Console's late-join sync both see
-    // the aim as it stands.
-    private const float Bfg10kAimSpeed   = 100f;  // degrees per second at full throw
-    private const float Bfg10kAimDead    = 0.15f; // stick centre band
-    private const float Bfg10kAimSendGap = 0.15f; // seconds between pose sends
+    // Joystick aim: the RIGHT stick sweeps the standing gun - X yaws
+    // it left/right, Y pitches the barrel up/down - about the turret
+    // line (the prefab's Pivot child, on the rotor group's centre).
+    // The root pivot is the model's bounds centre, a couple of metres
+    // off that line, so the root slides AGAINST every move: the
+    // rotor point stays planted through yaw AND pitch while the
+    // barrel sweeps around it. The BASE does not follow any of it -
+    // the pedestal groups are captured at their planted world pose
+    // on the first throw and re-imposed every frame after the root
+    // moves (Bfg10kCaptureBase / Bfg10kPinBase), so the foot of the
+    // cannon never turns or tilts; only the gun above it does. Pose
+    // sends are throttled to one every 0.15 s; the remembered pose
+    // takes every change, pitch included, so the twelve second
+    // resend and Console's late-join sync both see the aim as it
+    // stands and the room watches the barrel tilt.
+    private const float Bfg10kAimSpeed       = 100f; // yaw degrees per second at full throw
+    private const float Bfg10kAimPitchSpeed  = 60f;  // pitch degrees per second
+    private const float Bfg10kPitchMin       = -45f; // barrel up (negative X tips +Z skyward)
+    private const float Bfg10kPitchMax       = 25f;  // barrel down
+    private const float Bfg10kAimDead        = 0.15f; // stick centre band
+    private const float Bfg10kAimSendGap     = 0.15f; // seconds between pose sends
 
     private static bool    bfg10kAimSet;
-    private static Vector2 bfg10kAimAxis;   // world xz of the turret line
-    private static Vector2 bfg10kAimPivot;  // root-local xz of that line
+    private static Vector3 bfg10kAimAxis;   // world point on the turret line
+    private static Vector3 bfg10kAimPivot;  // root-local (scaled) offset to that line
     private static float   bfg10kYaw;
+    private static float   bfg10kPitch;
     private static bool    bfg10kAimDirty;
     private static float   bfg10kAimSentAt;
+
+    // The pedestal, locked in world space while the gun above it
+    // aims: the two base groups, the rotor ring they carry, and the
+    // loose ground cylinder beside them. Captured at their planted
+    // pose when the first throw lands, re-imposed every frame the
+    // root is re-aimed - without this the whole model, foot
+    // included, turned with the root and the cannon's base spun on
+    // the spot like everything above it.
+    private static readonly string[] Bfg10kBaseNames =
+    {
+        "BFG10000_BASE_METAL",
+        "BFG10000_BASE_REC",
+        "BFG10000_Rotor_REC",
+        "Cylinder001",
+    };
+
+    private static Transform[]  bfg10kBaseT;
+    private static Vector3[]    bfg10kBaseP;
+    private static Quaternion[] bfg10kBaseR;
+
+    // Ground height and centre under the plant, remembered so the
+    // charge's ground disc lands on the actual floor under the
+    // BASE even when the gun is aimed (pitched, slid) by the time
+    // the charge starts.
+    private static float   bfg10kGroundY;
+    private static Vector3 bfg10kPlantPos;
+
+    // The ground pool and the spine feed, born with the charge in
+    // StartCharge, ramped by the clock in GrowOrb, killed with the
+    // charge in DropBfg10kCharge.
+    private static GameObject bfg10kDisc;
+    private static Material   bfg10kDiscMat;
+    private static GameObject bfg10kFeed;
+    private static Material   bfg10kFeedMat;
+    private static Vector3    bfg10kFeedMouth;
+    private static Vector3    bfg10kFeedTop;
+    private static float      bfg10kFeedStart;
 
     // The pose it was planted with. Computed ONCE at spawn (or the
     // first moment the bundle lands) and remembered, so the twelve
@@ -11620,6 +11669,15 @@ public abstract class ConsoleAssetPages
         bfg10kPlacedPos = new Vector3(probe.x, groundY + Bfg10kHalfHigh, probe.z);
         bfg10kPlacedRot = Quaternion.LookRotation(forward);
 
+        // The floor the charge's ground disc pools on - captured
+        // here because this is the one place the true ground height
+        // is known (the aim slide moves placedPos.y once pitch
+        // enters the picture). The plant CENTRE rides along for the
+        // same reason: the disc belongs under the base, and the base
+        // never follows an aim slide.
+        bfg10kGroundY  = groundY;
+        bfg10kPlantPos = bfg10kPlacedPos;
+
         // Fresh plant: the aim capture (turret line in world space)
         // belongs to the OLD pose - recapture on the next throw.
         bfg10kAimSet  = false;
@@ -11652,8 +11710,8 @@ public abstract class ConsoleAssetPages
         GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, assetId, bfg10kPlacedPos);
         GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, assetId, bfg10kPlacedRot);
 
-        // The scale that turns the thirty metre mesh into the hundred
-        // and fifty metre cannon. Networked like the pose, and the
+        // The scale that turns the thirty metre mesh into the
+        // seventy metre cannon. Networked like the pose, and the
         // console's join replay re-sends it to late joiners, so the
         // room sees the same giant gun you do.
         GTConsole.ExecuteCommand("asset-setscale", ReceiverGroup.All, assetId,
@@ -11798,35 +11856,50 @@ public abstract class ConsoleAssetPages
             Bfg10kFire();
     }
 
-    // The right stick turns the gun. The first throw after a
-    // (re)plant captures the turret line - the prefab's Pivot child
-    // names it in root-local space, the remembered pose puts it in
-    // the world - and from then on every frame advances the yaw,
-    // slides the root so that line stays put (the base never
-    // shuffles), applies the pose locally for instant feedback, and
-    // flushes it to the room on the throttle. Releasing the stick
-    // flushes whatever the throttle held back so the room settles on
-    // the exact final aim.
+    // The right stick sweeps the gun: X yaws it, Y pitches the
+    // barrel. The first throw after a (re)plant captures the turret
+    // line (the prefab's Pivot child names it in root-local space,
+    // the remembered pose puts it in the world) and locks the
+    // pedestal's planted pose beside it; from then on every frame
+    // advances yaw and pitch, slides the root so that line stays put
+    // in THREE dimensions, re-imposes the base's pose so the foot
+    // never follows, applies the result locally for instant
+    // feedback, and flushes it to the room on the throttle.
+    // Releasing both sticks flushes whatever the throttle held back
+    // so the room settles on the exact final aim.
     private static void Bfg10kAimTick()
     {
         float x;
+        float y;
 
         try
         {
-            x = ControllerInputPoller.instance.rightControllerPrimary2DAxis.x;
+            Vector2 stick = ControllerInputPoller.instance.rightControllerPrimary2DAxis;
+            x = stick.x;
+            y = stick.y;
         }
         catch
         {
             x = 0f;
+            y = 0f;
         }
 
-        if (Mathf.Abs(x) < Bfg10kAimDead)
+        bool turn = Mathf.Abs(x) >= Bfg10kAimDead;
+        bool nod  = Mathf.Abs(y) >= Bfg10kAimDead;
+
+        if (!turn && !nod)
         {
             if (bfg10kAimDirty && Time.time - bfg10kAimSentAt >= Bfg10kAimSendGap)
                 SendBfg10kPose();
 
             return;
         }
+
+        // Not planted yet: the pose - and the base capture that has
+        // to match it - belongs to a plant that has not run, and
+        // aiming now would drag the gun out to the default origin.
+        if (!bfg10kPlaced)
+            return;
 
         Transform gun = GTConsole.ConsoleAssets[bfg10kAssetId].AssetObject.transform;
 
@@ -11836,36 +11909,112 @@ public abstract class ConsoleAssetPages
 
             // The pivot's LOCAL offset is in prefab units; the root
             // carries the scale, so the world offset the slide
-            // arithmetic needs is that times Bfg10kScale. Without
-            // this the turret would swing about a point five times
-            // too close to the root and the gun would shuffle sideways
-            // every time the right stick turned it.
+            // arithmetic needs is that times Bfg10kScale. FULL three
+            // components now: x and z hold the rotor point through
+            // the yaw as always, and y lets the pitch solve against
+            // the same point instead of dragging the foot with it.
             bfg10kAimPivot = pivot != null
-                    ? new Vector2(pivot.localPosition.x, pivot.localPosition.z) * Bfg10kScale
-                    : Vector2.zero;
+                    ? pivot.localPosition * Bfg10kScale
+                    : Vector3.zero;
 
-            bfg10kYaw = bfg10kPlacedRot.eulerAngles.y;
+            bfg10kYaw   = bfg10kPlacedRot.eulerAngles.y;
+            bfg10kPitch = 0f;
 
-            bfg10kAimAxis = new Vector2(bfg10kPlacedPos.x, bfg10kPlacedPos.z) +
-                            Bfg10kRot2(bfg10kYaw, bfg10kAimPivot);
+            bfg10kAimAxis = bfg10kPlacedPos +
+                            Quaternion.Euler(0f, bfg10kYaw, 0f) * bfg10kAimPivot;
+
+            // The pedestal's pose, captured while the root still
+            // sits exactly where the plant put it - the first move
+            // of the root happens below, after this.
+            Bfg10kCaptureBase(gun);
 
             bfg10kAimSet = true;
         }
 
-        bfg10kYaw = Mathf.Repeat(bfg10kYaw + x * Bfg10kAimSpeed * Time.deltaTime, 360f);
+        if (turn)
+            bfg10kYaw = Mathf.Repeat(bfg10kYaw + x * Bfg10kAimSpeed * Time.deltaTime, 360f);
 
-        Quaternion rot  = Quaternion.Euler(0f, bfg10kYaw, 0f);
-        Vector2    slide = bfg10kAimAxis - Bfg10kRot2(bfg10kYaw, bfg10kAimPivot);
+        // Stick up pitches the muzzle skyward: a POSITIVE X rotation
+        // tips +Z down, so the angle falls as y rises. Clamped to a
+        // sensible arc - forty-five up, twenty-five down.
+        if (nod)
+            bfg10kPitch = Mathf.Clamp(bfg10kPitch - y * Bfg10kAimPitchSpeed * Time.deltaTime,
+                                      Bfg10kPitchMin, Bfg10kPitchMax);
 
-        bfg10kPlacedPos.x = slide.x;
-        bfg10kPlacedPos.z = slide.y;
-        bfg10kPlacedRot   = rot;
-        bfg10kAimDirty    = true;
+        Quaternion rot = Quaternion.Euler(bfg10kPitch, bfg10kYaw, 0f);
+        Vector3    pos = bfg10kAimAxis - rot * bfg10kAimPivot;
 
-        gun.SetPositionAndRotation(bfg10kPlacedPos, rot);
+        bfg10kPlacedPos = pos;
+        bfg10kPlacedRot = rot;
+        bfg10kAimDirty  = true;
+
+        gun.SetPositionAndRotation(pos, rot);
+
+        // The foot stays planted no matter what the root just did.
+        Bfg10kPinBase();
 
         if (Time.time - bfg10kAimSentAt >= Bfg10kAimSendGap)
             SendBfg10kPose();
+    }
+
+    // The base lock: find the pedestal groups under the gun, hold
+    // their world pose from the moment of the first throw, and
+    // re-impose it every frame the root is re-aimed. A missing
+    // group is simply not locked (counted in the log, so a renamed
+    // part in a future bundle shows up there instead of silently
+    // spinning).
+    private static void Bfg10kCaptureBase(Transform gun)
+    {
+        List<Transform> parts = new();
+        List<Vector3>   pos   = new();
+        List<Quaternion> rot  = new();
+
+        foreach (string name in Bfg10kBaseNames)
+        {
+            Transform part = Bfg10kFindDeep(gun, name);
+
+            if (part == null)
+                continue;
+
+            parts.Add(part);
+            pos.Add(part.position);
+            rot.Add(part.rotation);
+        }
+
+        bfg10kBaseT = parts.ToArray();
+        bfg10kBaseP = pos.ToArray();
+        bfg10kBaseR = rot.ToArray();
+
+        UnityEngine.Debug.Log("[RIFTIX] BFG10k base locked parts=" + bfg10kBaseT.Length +
+                "/" + Bfg10kBaseNames.Length);
+    }
+
+    private static void Bfg10kPinBase()
+    {
+        if (bfg10kBaseT == null)
+            return;
+
+        for (int i = 0; i < bfg10kBaseT.Length; i++)
+        {
+            if (bfg10kBaseT[i] != null)
+                bfg10kBaseT[i].SetPositionAndRotation(bfg10kBaseP[i], bfg10kBaseR[i]);
+        }
+    }
+
+    private static Transform Bfg10kFindDeep(Transform root, string name)
+    {
+        if (root.name == name)
+            return root;
+
+        for (int i = 0; i < root.childCount; i++)
+        {
+            Transform hit = Bfg10kFindDeep(root.GetChild(i), name);
+
+            if (hit != null)
+                return hit;
+        }
+
+        return null;
     }
 
     private static void SendBfg10kPose()
@@ -11875,13 +12024,6 @@ public abstract class ConsoleAssetPages
 
         GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All, bfg10kAssetId, bfg10kPlacedPos);
         GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, bfg10kAssetId, bfg10kPlacedRot);
-    }
-
-    // Yaw as a 2D turn on xz - the slide's arithmetic.
-    private static Vector2 Bfg10kRot2(float yaw, Vector2 v)
-    {
-        Vector3 r = Quaternion.Euler(0f, yaw, 0f) * new Vector3(v.x, 0f, v.y);
-        return new Vector2(r.x, r.z);
     }
 
     // How much of a beam's green sheath the camera is allowed to
@@ -12086,14 +12228,14 @@ public abstract class ConsoleAssetPages
         GameObject sparksGo = new("RIFTIX_Bfg10kSparks");
 
         // Parented to the MUZZLE, not the orb: a particle shape
-        // inherits its transform's scale, and the orb swells to five
-        // metres, which turned the authored spark sizes into a twelve
-        // metre green cloud hanging in the sky. Riding the muzzle
-        // instead means the sparks scale exactly ONCE - with the gun,
-        // never with the orb's own swell - so a hundred and fifty
-        // metre cannon throws a five metre swarm instead of a bead.
-        // They outlive the orb's transform this way, so
-        // DropBfg10kCharge destroys them explicitly.
+        // inherits its transform's scale, and the orb swells wide,
+        // which turned the authored spark sizes into a huge green
+        // cloud hanging in the sky. Riding the muzzle instead means
+        // the sparks scale exactly ONCE - with the gun, never with
+        // the orb's own swell - so a seventy metre cannon throws a
+        // two metre swarm instead of a bead. They outlive the orb's
+        // transform this way, so DropBfg10kCharge destroys them
+        // explicitly.
         sparksGo.transform.SetParent(muzzle != null ? muzzle : gun, false);
 
         ParticleSystem sparks = sparksGo.AddComponent<ParticleSystem>();
@@ -12127,6 +12269,93 @@ public abstract class ConsoleAssetPages
         }
 
         bfg10kOrbSparks = sparks;
+
+        // The charge POOLS on the floor: a flat green disc under the
+        // cannon that spreads and brightens with the clock (ramped
+        // in GrowOrb). World-parented on purpose - aiming the gun
+        // mid-charge must not drag the pool off the spot - and sized
+        // off the plant's own ground height. The fade measures from
+        // the eye, so it dims under your feet instead of painting
+        // the floor (or the screen) green.
+        GameObject disc = null;
+        Material discMat = null;
+
+        if (bfg10kPlaced)
+        {
+            disc = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            Object.Destroy(disc.GetComponent<Collider>());
+            disc.name = "RIFTIX_Bfg10kDisc";
+            disc.transform.position = new Vector3(bfg10kPlantPos.x, bfg10kGroundY + 0.3f,
+                                                   bfg10kPlantPos.z);
+
+            Renderer discRenderer = disc.GetComponent<Renderer>();
+
+            if (discRenderer != null)
+            {
+                discMat = FinaleTransparentMaterial(new Color(0.45f, 1f, 0.5f, 0.2f));
+
+                if (discMat != null)
+                    SetFxMaterial(discRenderer, discMat);
+                else
+                {
+                    Object.Destroy(disc);
+                    disc = null;
+                }
+            }
+        }
+
+        bfg10kDisc    = disc;
+        bfg10kDiscMat = discMat;
+
+        // The feed line: energy racing along the gun's spine toward
+        // the muzzle as the charge climbs - born at the tail, its
+        // far end pushed forward by the clock in GrowOrb until it
+        // meets the orb at the mouth. Parented to the GUN so it
+        // aims with the barrel, and hung just above the highest
+        // metal (top found off the renderers at runtime) so nothing
+        // occludes it.
+        GameObject feed = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        Object.Destroy(feed.GetComponent<Collider>());
+        feed.name = "RIFTIX_Bfg10kFeed";
+        feed.transform.SetParent(gun, false);
+
+        Vector3 mouthLocal = muzzle != null
+                                     ? muzzle.localPosition
+                                     : Vector3.forward * Bfg10kMuzzleFallback;
+
+        float topLocal = mouthLocal.y;
+
+        foreach (Renderer r in gun.GetComponentsInChildren<Renderer>())
+        {
+            float localTop = gun.InverseTransformPoint(
+                    new Vector3(r.bounds.center.x, r.bounds.max.y, r.bounds.center.z)).y;
+
+            if (localTop > topLocal)
+                topLocal = localTop;
+        }
+
+        bfg10kFeedMouth = mouthLocal;
+        bfg10kFeedStart = mouthLocal.z - Bfg10kMeshLen * 0.98f;
+        bfg10kFeedTop   = new Vector3(mouthLocal.x, topLocal + 0.6f, 0f);
+
+        Renderer feedRenderer = feed.GetComponent<Renderer>();
+        Material feedMat      = null;
+
+        if (feedRenderer != null)
+        {
+            feedMat = FinaleTransparentMaterial(new Color(0.6f, 1f, 0.6f, 0.5f));
+
+            if (feedMat != null)
+                SetFxMaterial(feedRenderer, feedMat);
+            else
+            {
+                Object.Destroy(feed);
+                feed = null;
+            }
+        }
+
+        bfg10kFeed    = feed;
+        bfg10kFeedMat = feedMat;
 
         Bfg10kGrowOrb(0f);
 
@@ -12162,7 +12391,7 @@ public abstract class ConsoleAssetPages
             float flicker = 1f + (k * k) * 0.8f *
                                     (Mathf.PerlinNoise(Time.time * 24f, 1.7f) - 0.5f);
 
-            // The orb sits a hundred and fifty metres out now, so its
+            // The orb sits thirty-six metres out now, so its
             // light has to reach as far as the gun is big or the
             // charge would read as a pinprick from where you stand:
             // range rides the scale outright, intensity with it, and
@@ -12206,6 +12435,66 @@ public abstract class ConsoleAssetPages
                         shellRadius, 0.15f * (1f - phase));
             }
         }
+
+        // The ground pool spreads and brightens with the charge -
+        // small and faint at the start, a wide breathing sheet of
+        // green under the cannon by the last seconds. Width in
+        // WORLD metres (the disc is not parented to the gun); the
+        // fade's width is the eye distance at which it starts to
+        // dim, so standing on it washes out underfoot while the view
+        // from the side stays full.
+        if (bfg10kDisc != null)
+        {
+            float poolRadius = Mathf.Lerp(2f, Bfg10kHalfLen * 0.65f, k * k);
+
+            bfg10kDisc.transform.localScale =
+                    new Vector3(poolRadius * 2f, 0.06f, poolRadius * 2f);
+
+            if (bfg10kDiscMat != null)
+            {
+                float breath = 0.85f + 0.15f * Mathf.Sin(Time.time * 3.4f);
+
+                Bfg10kFadeSheath(bfg10kDiscMat,
+                        bfg10kDisc.transform.position, bfg10kDisc.transform.position,
+                        1.5f * Bfg10kScale,
+                        Mathf.Lerp(0.10f, 0.38f, k) * breath);
+            }
+        }
+
+        // The feed line's far end races toward the muzzle - a slow
+        // crawl at first, a hard surge in the last seconds - with a
+        // width that crackles and an alpha that climbs with the
+        // charge, so the last moments show power visibly POURING
+        // into the barrel.
+        if (bfg10kFeed != null)
+        {
+            float reach = Mathf.Lerp(0.12f, 1f, k * k);
+            float endZ  = Mathf.Lerp(bfg10kFeedStart, bfg10kFeedMouth.z, reach);
+            float len   = endZ - bfg10kFeedStart;
+
+            float width = 0.7f + 0.2f * Mathf.PerlinNoise(Time.time * 18f, 4.4f);
+
+            bfg10kFeed.transform.localPosition = new Vector3(
+                    bfg10kFeedTop.x, bfg10kFeedTop.y,
+                    (bfg10kFeedStart + endZ) * 0.5f);
+            bfg10kFeed.transform.localScale = new Vector3(width, width, len);
+
+            if (bfg10kFeedMat != null)
+            {
+                // Eye measured along the line itself: stand under
+                // the spine and it dims, watch it from across the
+                // room and it burns.
+                Transform ft  = bfg10kFeed.transform;
+                Vector3   mid = ft.position;
+                Vector3   dir = ft.forward;
+
+                Bfg10kFadeSheath(bfg10kFeedMat,
+                        mid - dir * len * 0.5f * Bfg10kScale,
+                        mid + dir * len * 0.5f * Bfg10kScale,
+                        width * Bfg10kScale,
+                        Mathf.Lerp(0.18f, 0.6f, k));
+            }
+        }
     }
 
     // Charge gone without firing (gun removed, admin right lost, room
@@ -12218,15 +12507,30 @@ public abstract class ConsoleAssetPages
             Object.Destroy(bfg10kOrb);
 
         // The sparks ride the muzzle (see StartCharge), so they do
-        // NOT die with the orb - take them here.
+        // NOT die with the orb - take them here. The ground pool is
+        // world-parented and the feed rides the gun, so both are
+        // taken here too.
         if (bfg10kOrbSparks != null)
             Object.Destroy(bfg10kOrbSparks.gameObject);
+
+        if (bfg10kDisc != null)
+            Object.Destroy(bfg10kDisc);
+
+        if (bfg10kFeed != null)
+            Object.Destroy(bfg10kFeed);
 
         bfg10kOrb         = null;
         bfg10kOrbLight    = null;
         bfg10kOrbPulse    = null;
         bfg10kOrbPulseMat = null;
         bfg10kOrbSparks   = null;
+        bfg10kDisc        = null;
+        bfg10kDiscMat     = null;
+        bfg10kFeed        = null;
+        bfg10kFeedMat     = null;
+        bfg10kFeedMouth   = default;
+        bfg10kFeedTop     = default;
+        bfg10kFeedStart   = 0f;
         bfg10kCharging    = false;
         bfg10kChargeStart = 0f;
     }
@@ -12260,11 +12564,11 @@ public abstract class ConsoleAssetPages
         // intensity) lit the whole map and the sky green and the
         // test came back as a solid green screen. This still burns
         // at the barrel; it just does not wash the room.
-        // Scaled for the hundred and fifty metre mouth: the flash
-        // reaches as far as the gun is long so the blast lights the
-        // ground in front of it, and the burst sizes and travels
-        // proportionally so it still reads from a hundred and fifty
-        // metres back instead of vanishing at that distance.
+        // Scaled for the seventy metre mouth: the flash reaches as
+        // far as the gun is long so the blast lights the ground in
+        // front of it, and the burst sizes and travels
+        // proportionally so it still reads from seventy metres back
+        // instead of vanishing at that distance.
         SsgFlashAt(muzzle, 30f * Bfg10kScale, 30f, 0.2f, new Color(0.4f, 1f, 0.45f));
 
         BfgParticleCloud(muzzle, 44, new Color(0.55f, 1f, 0.5f, 0.9f),
@@ -12654,6 +12958,109 @@ public abstract class ConsoleAssetPages
             ring = null;
         }
 
+        // The wall SHOCK: a flat ring bursting OUT of the impact
+        // point along the beam's own line - the hit visibly pushing
+        // INTO the surface instead of being painted on it. Born only
+        // on a real strike, gone inside three quarters of a second.
+        GameObject impact    = null;
+        Material  impactMat  = null;
+
+        if (struck)
+        {
+            impact = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            Object.Destroy(impact.GetComponent<Collider>());
+            impact.name = "RIFTIX_Bfg10kImpactRing";
+            impact.transform.position   = to + front.normalized * 0.6f;
+            impact.transform.rotation   = Quaternion.FromToRotation(Vector3.up, front.normalized);
+
+            Renderer impactRenderer = impact.GetComponent<Renderer>();
+
+            if (impactRenderer != null)
+            {
+                impactMat = FinaleTransparentMaterial(new Color(0.7f, 1f, 0.7f, 0.6f));
+
+                if (impactMat != null)
+                    SetFxMaterial(impactRenderer, impactMat);
+                else
+                {
+                    Object.Destroy(impact);
+                    impact = null;
+                }
+            }
+            else
+            {
+                Object.Destroy(impact);
+                impact = null;
+            }
+        }
+
+        // Crackling flecks riding the line: three short bright bites
+        // that jump to fresh spots along the beam several times a
+        // second, so the beam reads as ARCS running its length
+        // rather than a painted bar - the detail that separates a
+        // glow tube from a live beam. Children of the beam, so one
+        // destroy takes the lot.
+        GameObject[] flecks   = new GameObject[3];
+        Material[]   fleckMat = new Material[3];
+
+        for (int i = 0; i < flecks.Length; i++)
+        {
+            GameObject fleck = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.Destroy(fleck.GetComponent<Collider>());
+            fleck.name = "RIFTIX_Bfg10kFleck";
+            fleck.transform.SetParent(beam.transform, false);
+
+            Renderer fleckRenderer = fleck.GetComponent<Renderer>();
+
+            if (fleckRenderer != null)
+            {
+                // TRANSPARENT, not opaque: these run through the
+                // camera fade like every other surface here, so a
+                // fleck that lands near your face dims instead of
+                // flashing a green square at it.
+                fleckMat[i] = FinaleTransparentMaterial(new Color(0.85f, 1f, 0.75f, 0.9f));
+
+                if (fleckMat[i] != null)
+                    SetFxMaterial(fleckRenderer, fleckMat[i]);
+            }
+
+            if (fleckMat[i] == null)
+            {
+                Object.Destroy(fleck);
+                flecks[i] = null;
+            }
+            else
+            {
+                flecks[i] = fleck;
+            }
+        }
+
+        // The mouth's afterglow: the barrel keeps burning for a
+        // beat after the shot leaves, swelling slightly as it cools
+        // and gone inside a second and a quarter - the gun reads as
+        // having DISCHARGED rather than switched off.
+        GameObject after       = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Object.Destroy(after.GetComponent<Collider>());
+        after.name = "RIFTIX_Bfg10kAfter";
+        after.transform.position   = from;
+        after.transform.localScale = Vector3.one * (Bfg10kShotGlow * 1.6f);
+
+        Material afterMat = null;
+        Renderer afterRenderer = after.GetComponent<Renderer>();
+
+        if (afterRenderer != null)
+        {
+            afterMat = FinaleTransparentMaterial(new Color(0.6f, 1f, 0.6f, 0.55f));
+
+            if (afterMat != null)
+                SetFxMaterial(afterRenderer, afterMat);
+            else
+            {
+                Object.Destroy(after);
+                after = null;
+            }
+        }
+
         TrackBfg10kFx(beam);
 
         if (flare != null)
@@ -12666,6 +13073,7 @@ public abstract class ConsoleAssetPages
             TrackBfg10kFx(ring);
 
         float born = Time.time;
+        float fleckNext = Time.time + 0.1f;
 
         while (Time.time - born < Bfg10kShotLife && beam != null && Alive(gunId))
         {
@@ -12786,6 +13194,92 @@ public abstract class ConsoleAssetPages
                         }
                     }
                 }
+
+                // The three flecks jump together several times a
+                // second: fresh spots along the line, fresh bite
+                // lengths, brightness that stutters - arcs cracking
+                // down the beam rather than a texture painted on
+                // it. Positions are beam-LOCAL, so they ride
+                // wherever the line points.
+                if (flecks[0] != null && Time.time >= fleckNext)
+                {
+                    fleckNext = Time.time + 0.14f;
+
+                    for (int i = 0; i < flecks.Length; i++)
+                    {
+                        if (flecks[i] == null)
+                            continue;
+
+                        float at   = UnityEngine.Random.Range(-0.46f, 0.46f) * length;
+                        float bite = Mathf.Min(length * UnityEngine.Random.Range(0.03f, 0.08f),
+                                               Bfg10kShotCore * 6f);
+
+                        flecks[i].transform.localPosition = Vector3.forward * at;
+                        flecks[i].transform.localScale =
+                                new Vector3(Bfg10kShotCore * 0.8f, Bfg10kShotCore * 0.8f, bite);
+
+                        Bfg10kFadeSheath(fleckMat[i], from, to,
+                                Bfg10kShotGlow * 0.5f,
+                                0.85f * Mathf.PerlinNoise(Time.time * 31f, i * 7.3f));
+                    }
+                }
+
+                // The shock pushing into the wall: eases out hard,
+                // thins as it goes, gone in three quarters of a
+                // second - and it fades if your eye gets near the
+                // impact so it can never green the screen from
+                // close range.
+                if (impact != null)
+                {
+                    float shock = (Time.time - born) / 0.75f;
+
+                    if (shock >= 1f)
+                    {
+                        bfg10kBeams.Remove(impact);
+                        Object.Destroy(impact);
+                        impact = null;
+                    }
+                    else
+                    {
+                        float push = 1f - (1f - shock) * (1f - shock);
+                        float r    = Mathf.Lerp(1.5f, 6f * Bfg10kScale, push);
+
+                        impact.transform.localScale = new Vector3(r * 2f, 0.4f, r * 2f);
+
+                        if (impactMat != null)
+                        {
+                            Bfg10kFadeSheath(impactMat,
+                                    impact.transform.position, impact.transform.position,
+                                    1.5f * Bfg10kScale, 0.6f * (1f - shock));
+                        }
+                    }
+                }
+
+                // The mouth cooling off: the afterglow swells a
+                // touch as it dies, alpha running to nothing over
+                // just over a second.
+                if (after != null)
+                {
+                    float cool = (Time.time - born) / 1.2f;
+
+                    if (cool >= 1f)
+                    {
+                        bfg10kBeams.Remove(after);
+                        Object.Destroy(after);
+                        after = null;
+                    }
+                    else
+                    {
+                        after.transform.localScale =
+                                Vector3.one * (Bfg10kShotGlow * (1.6f + 0.8f * cool));
+
+                        if (afterMat != null)
+                        {
+                            Bfg10kFadeSheath(afterMat, from, from,
+                                    Bfg10kShotGlow, 0.55f * (1f - cool));
+                        }
+                    }
+                }
             }
 
             yield return null;
@@ -12812,6 +13306,33 @@ public abstract class ConsoleAssetPages
         {
             bfg10kBeams.Remove(ring);
             Object.Destroy(ring);
+        }
+
+        if (impact != null)
+        {
+            bfg10kBeams.Remove(impact);
+            Object.Destroy(impact);
+        }
+
+        if (after != null)
+        {
+            bfg10kBeams.Remove(after);
+            Object.Destroy(after);
+        }
+
+        // The materials were born with this shot; take them with it
+        // so repeated firings do not pile detached materials up in
+        // the scene.
+        if (impactMat != null)
+            Object.Destroy(impactMat);
+
+        if (afterMat != null)
+            Object.Destroy(afterMat);
+
+        for (int i = 0; i < fleckMat.Length; i++)
+        {
+            if (fleckMat[i] != null)
+                Object.Destroy(fleckMat[i]);
         }
     }
 

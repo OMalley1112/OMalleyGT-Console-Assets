@@ -1201,7 +1201,7 @@ public abstract class Buttons
                     enableMethod  = ConsoleAssetPages.SpawnBfg10k,
                     disableMethod = ConsoleAssetPages.RemoveBfg10k,
                     displayText   = ConsoleAssetPages.Bfg10kDisplay,
-                    toolTip       = "The BFG 10000 stands on the ground in front of you on its own base - thirty metres of barrel, dwarfing everything in the room. The right stick turns it to aim. Press A (or keyboard M on PC): ten seconds of swelling green charge, then it fires itself - a LONG green beam slams into whatever's in front of it (walls included, it stops where it hits and bursts), plus a thick green beam locks onto every RIFTIX player in the room and follows them, doing nothing but lighting them up. (A is off the menu while it stands; B still opens it.)",
+                    toolTip       = "The BFG 10000 stands on the ground in front of you on its own base - seventy metres of barrel, dwarfing everything in the room, with the BASE locked in place while the gun above it turns. The right stick aims it: left/right AND up/down. Press A (or keyboard M on PC): ten seconds of swelling green charge - the floor pools green underneath and energy races along the barrel - then it fires itself - a LONG green beam slams into whatever's in front of it (walls included, it stops where it hits and bursts), plus a thick green beam locks onto every RIFTIX player in the room and follows them, doing nothing but lighting them up. (A is off the menu while it stands; B still opens it.)",
             },
 
             new()
