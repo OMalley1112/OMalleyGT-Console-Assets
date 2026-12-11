@@ -12613,6 +12613,47 @@ public abstract class ConsoleAssetPages
             }
         }
 
+        // The blast front: a flat sheet blown out of the mouth the
+        // instant it fires - the shockwave read. It swells hard and
+        // coasts, thins as it goes and is gone inside a second, so
+        // it reads as the blast LEAVING the barrel rather than an
+        // object parked there. Flat against the shot direction, its
+        // alpha run through the same camera fade as every other
+        // surface here, and tracked so the orphan sweep owns it too.
+        GameObject ring   = null;
+        Material  ringMat = null;
+
+        Vector3 front = to - from;
+
+        if (front.sqrMagnitude < 0.0001f)
+            front = Vector3.forward;
+
+        ring = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+        Object.Destroy(ring.GetComponent<Collider>());
+        ring.name = "RIFTIX_Bfg10kRing";
+        ring.transform.position = from;
+        ring.transform.rotation = Quaternion.FromToRotation(Vector3.up, front.normalized);
+
+        Renderer ringRenderer = ring.GetComponent<Renderer>();
+
+        if (ringRenderer != null)
+        {
+            ringMat = FinaleTransparentMaterial(new Color(0.6f, 1f, 0.6f, 0.45f));
+
+            if (ringMat != null)
+                SetFxMaterial(ringRenderer, ringMat);
+            else
+            {
+                Object.Destroy(ring);
+                ring = null;
+            }
+        }
+        else
+        {
+            Object.Destroy(ring);
+            ring = null;
+        }
+
         TrackBfg10kFx(beam);
 
         if (flare != null)
@@ -12620,6 +12661,9 @@ public abstract class ConsoleAssetPages
 
         if (pool != null)
             TrackBfg10kFx(pool.gameObject);
+
+        if (ring != null)
+            TrackBfg10kFx(ring);
 
         float born = Time.time;
 
@@ -12707,6 +12751,41 @@ public abstract class ConsoleAssetPages
                     // a searchlight over the map.
                     pool.intensity = (5f + 3f * Mathf.PerlinNoise(Time.time * 26f, 3.7f)) * Bfg10kScale;
                 }
+
+                if (ring != null)
+                {
+                    // The blast front leaving the barrel: eased so it
+                    // departs hard and coasts, the way a shockwave
+                    // actually moves, and gone inside a second.
+                    float age = (Time.time - born) / 0.85f;
+
+                    if (age >= 1f)
+                    {
+                        bfg10kBeams.Remove(ring);
+                        Object.Destroy(ring);
+                        ring = null;
+                    }
+                    else
+                    {
+                        // Named ringSpan, not span: the beam axis
+                        // already owns that name further up this
+                        // block and C# forbids the shadow.
+                        float ringSpan = Mathf.Lerp(6f, 45f, 1f - (1f - age) * (1f - age));
+
+                        // Cylinder radius rides X/Z, its height rides Y.
+                        ring.transform.localScale = new Vector3(ringSpan, 1.5f, ringSpan);
+
+                        if (ringMat != null)
+                        {
+                            // Same camera fade as everything else: a
+                            // sheet this wide in your face would be a
+                            // green screen, so distance picks alpha.
+                            Bfg10kFadeSheath(ringMat,
+                                    ring.transform.position, ring.transform.position,
+                                    ringSpan * 0.5f, 0.45f * (1f - age));
+                        }
+                    }
+                }
             }
 
             yield return null;
@@ -12727,6 +12806,12 @@ public abstract class ConsoleAssetPages
         {
             bfg10kBeams.Remove(flare);
             Object.Destroy(flare);
+        }
+
+        if (ring != null)
+        {
+            bfg10kBeams.Remove(ring);
+            Object.Destroy(ring);
         }
     }
 
