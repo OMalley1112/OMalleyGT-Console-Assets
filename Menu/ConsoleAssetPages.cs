@@ -11443,6 +11443,10 @@ public abstract class ConsoleAssetPages
     // beams.
     private static readonly List<GameObject> bfg10kBeams = new();
 
+    // Born time for every beam-scoped object, so the orphan sweep
+    // can tell a live beam from one whose coroutine died.
+    private static readonly Dictionary<GameObject, float> bfg10kFxBorn = new();
+
     public static string Bfg10kDisplay()
     {
         ButtonInfo button = Buttons.GetIndex("BFG 10000");
@@ -11617,6 +11621,51 @@ public abstract class ConsoleAssetPages
         GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, assetId, bfg10kPlacedRot);
     }
 
+    // Register a beam-scoped object with its born time. Everything
+    // that hangs in the room from a beam (sheath, core, surge, wall
+    // flare, impact pool) goes through here.
+    private static void TrackBfg10kFx(GameObject obj)
+    {
+        bfg10kBeams.Add(obj);
+        bfg10kFxBorn[obj] = Time.time;
+    }
+
+    // Orphan sweep - the safety net under every beam coroutine. The
+    // coroutines clean up after themselves, but one killed outright
+    // (its CoroutineManager destroyed on a scene change, a thrown
+    // frame) strands its sheath in the world for good, and a
+    // stranded green sheath paints the sky with nobody left to fade
+    // it. Anything tracked here older than four seconds - the
+    // longest beam life is two and a half - dies here no matter
+    // what stopped its coroutine.
+    private static void SweepBfg10kFx()
+    {
+        if (bfg10kFxBorn.Count == 0)
+            return;
+
+        List<GameObject> stale = null;
+
+        foreach (KeyValuePair<GameObject, float> entry in bfg10kFxBorn)
+        {
+            // A fake-null key is an object something else already
+            // destroyed - its born entry is garbage either way.
+            if (entry.Key == null || Time.time - entry.Value > 4f)
+                (stale ??= new List<GameObject>()).Add(entry.Key);
+        }
+
+        if (stale == null)
+            return;
+
+        foreach (GameObject obj in stale)
+        {
+            bfg10kFxBorn.Remove(obj);
+            bfg10kBeams.Remove(obj);
+
+            if (obj != null)
+                Object.Destroy(obj);
+        }
+    }
+
     // One line from Console's Update: the right stick re-aims the
     // standing gun, keyboard M starts the same ten second charge A
     // does (the PC test trigger), the A edge starts a charge, the orb
@@ -11625,6 +11674,10 @@ public abstract class ConsoleAssetPages
     // the end. The beam coroutines own their own geometry.
     public static void Bfg10kTick()
     {
+        // Safety net FIRST, before any state check: orphans die
+        // here even when the gun is gone or the id was reset.
+        SweepBfg10kFx();
+
         if (bfg10kAssetId < 0)
         {
             if (bfg10kCharging)
@@ -11902,7 +11955,7 @@ public abstract class ConsoleAssetPages
         sparksMain.duration        = 1f;
         sparksMain.startLifetime   = new ParticleSystem.MinMaxCurve(0.25f, 0.7f);
         sparksMain.startSpeed      = new ParticleSystem.MinMaxCurve(0.8f, 3f);
-        sparksMain.startSize       = new ParticleSystem.MinMaxCurve(0.05f, 0.22f);
+        sparksMain.startSize       = new ParticleSystem.MinMaxCurve(0.04f, 0.12f);
         sparksMain.startColor      = new Color(0.6f, 1f, 0.55f, 0.95f);
         sparksMain.simulationSpace = ParticleSystemSimulationSpace.World;
         sparksMain.maxParticles    = 200;
@@ -11970,10 +12023,10 @@ public abstract class ConsoleAssetPages
         if (bfg10kOrbSparks != null)
         {
             ParticleSystem.EmissionModule emission = bfg10kOrbSparks.emission;
-            emission.rateOverTime = Mathf.Lerp(6f, 70f, k);
+            emission.rateOverTime = Mathf.Lerp(6f, 45f, k);
 
             ParticleSystem.ShapeModule shape = bfg10kOrbSparks.shape;
-            shape.radius = Mathf.Lerp(0.35f, 2.5f, k);
+            shape.radius = Mathf.Lerp(0.3f, 1.2f, k);
         }
 
         // The pulse shell: one wave rolling off the orb every half
@@ -11982,20 +12035,21 @@ public abstract class ConsoleAssetPages
         {
             float phase = Mathf.Repeat((Time.time - bfg10kChargeStart) * 2f, 1f);
 
-            bfg10kOrbPulse.transform.localScale = Vector3.one * (1.15f + phase * 1.2f);
+            bfg10kOrbPulse.transform.localScale = Vector3.one * (1.1f + phase * 0.45f);
 
             if (bfg10kOrbPulseMat != null)
             {
-                // Same camera fade as the beams: the shell reaches
-                // twelve metres across by the end of the charge, and
-                // point blank it would paint the sky green on its
-                // own. Distance to the shell picks the alpha.
+                // Same camera fade as the beams, and a hard cap on
+                // top of it: the shell used to reach twelve metres
+                // across and, close up, painted the whole sky green
+                // by itself. It now hugs the orb and stays faint -
+                // a charge ripple, not a dome.
                 float shellRadius = bfg10kOrbPulse.transform.lossyScale.x * 0.5f;
 
                 Bfg10kFadeSheath(bfg10kOrbPulseMat,
                         bfg10kOrbPulse.transform.position,
                         bfg10kOrbPulse.transform.position,
-                        shellRadius, 0.3f * (1f - phase));
+                        shellRadius, 0.15f * (1f - phase));
             }
         }
     }
@@ -12196,7 +12250,7 @@ public abstract class ConsoleAssetPages
                 Object.Destroy(surge);
         }
 
-        bfg10kBeams.Add(beam);
+        TrackBfg10kFx(beam);
 
         float born = Time.time;
 
@@ -12373,13 +12427,13 @@ public abstract class ConsoleAssetPages
             }
         }
 
-        bfg10kBeams.Add(beam);
+        TrackBfg10kFx(beam);
 
         if (flare != null)
-            bfg10kBeams.Add(flare);
+            TrackBfg10kFx(flare);
 
         if (pool != null)
-            bfg10kBeams.Add(pool.gameObject);
+            TrackBfg10kFx(pool.gameObject);
 
         float born = Time.time;
 
