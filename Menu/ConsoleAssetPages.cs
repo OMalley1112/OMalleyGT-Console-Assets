@@ -11884,7 +11884,15 @@ public abstract class ConsoleAssetPages
         }
 
         GameObject sparksGo = new("RIFTIX_Bfg10kSparks");
-        sparksGo.transform.SetParent(orb.transform, false);
+
+        // Parented to the MUZZLE, not the orb: a particle shape
+        // inherits its transform's scale, and the orb swells to five
+        // metres - that turned the authored spark sizes into a twelve
+        // metre green cloud hanging in the sky. The muzzle keeps unit
+        // scale, so what was authored is what shows. They outlive the
+        // orb's transform this way, so DropBfg10kCharge destroys them
+        // explicitly.
+        sparksGo.transform.SetParent(muzzle != null ? muzzle : gun, false);
 
         ParticleSystem sparks = sparksGo.AddComponent<ParticleSystem>();
 
@@ -11974,13 +11982,13 @@ public abstract class ConsoleAssetPages
         {
             float phase = Mathf.Repeat((Time.time - bfg10kChargeStart) * 2f, 1f);
 
-            bfg10kOrbPulse.transform.localScale = Vector3.one * (1.15f + phase * 1.5f);
+            bfg10kOrbPulse.transform.localScale = Vector3.one * (1.15f + phase * 1.2f);
 
             if (bfg10kOrbPulseMat != null)
             {
                 Color waveColour = bfg10kOrbPulseMat.color;
                 bfg10kOrbPulseMat.color = new Color(waveColour.r, waveColour.g, waveColour.b,
-                        0.45f * (1f - phase));
+                        0.3f * (1f - phase));
             }
         }
     }
@@ -11993,6 +12001,11 @@ public abstract class ConsoleAssetPages
     {
         if (bfg10kOrb != null)
             Object.Destroy(bfg10kOrb);
+
+        // The sparks ride the muzzle (see StartCharge), so they do
+        // NOT die with the orb - take them here.
+        if (bfg10kOrbSparks != null)
+            Object.Destroy(bfg10kOrbSparks.gameObject);
 
         bfg10kOrb         = null;
         bfg10kOrbLight    = null;
