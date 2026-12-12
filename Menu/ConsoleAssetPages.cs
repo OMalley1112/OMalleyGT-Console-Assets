@@ -11863,8 +11863,12 @@ public abstract class ConsoleAssetPages
     // The spark burst: slivers and beads thrown out of the blast in
     // two shades of green plus a few white-hot ones, flying with drag
     // and shrinking to nothing. The white ones are the rare embers
-    // that read as heat rather than light.
-    private static void BfgSparks(Vector3 pos)
+    // that read as heat rather than light. The two colours are
+    // optional: every existing caller takes the BFG green, and the
+    // 10000's wall hit passes white - same flight, same shrink,
+    // different tint.
+    private static void BfgSparks(Vector3 pos, Color? hotColour = null,
+            Color? coolColour = null)
     {
         for (int i = 0; i < BfgSparkCount; i++)
         {
@@ -11894,8 +11898,8 @@ public abstract class ConsoleAssetPages
             if (renderer != null)
             {
                 Color colour = hot
-                        ? new Color(0.95f, 1f, 0.8f)
-                        : new Color(0.5f, 1f, 0.45f);
+                        ? (hotColour ?? new Color(0.95f, 1f, 0.8f))
+                        : (coolColour ?? new Color(0.5f, 1f, 0.45f));
 
                 SetFxMaterial(renderer, FinaleOpaqueMaterial(colour));
             }
@@ -12199,6 +12203,19 @@ public abstract class ConsoleAssetPages
     private static Vector3    bfg10kFeedMouth;
     private static Vector3    bfg10kFeedTop;
     private static float      bfg10kFeedStart;
+
+    // The red target-lock plate - "SYSTEM LOCK ENGAGED" hanging in
+    // front of your eyes for the whole charge, the way the reference
+    // footage's HUD brackets the target while the barrel spins up.
+    // A plain local TMP billboard (never a Console asset, never sent:
+    // it is the SHOOTER's HUD), born in StartCharge, billboarded and
+    // pulsed every frame by LockHudTick, killed with the charge in
+    // DropBfg10kCharge. The font and the ZTest arrive a frame or two
+    // late, exactly like the nametags, so the tick fills them in.
+    private static GameObject   bfg10kLockHud;
+    private static TextMeshPro bfg10kLockText;
+    private static Material     bfg10kLockMat;
+    private static bool         bfg10kLockZTest;
 
     // The pose it was planted with. Computed ONCE at spawn (or the
     // first moment the bundle lands) and remembered, so the twelve
@@ -12552,6 +12569,7 @@ public abstract class ConsoleAssetPages
         float t = (Time.time - bfg10kChargeStart) / Bfg10kChargeTime;
 
         Bfg10kGrowOrb(t);
+        Bfg10kLockHudTick(t);
 
         // Auto-fire: no second press, ten seconds flat.
         if (t >= 1f)
@@ -12861,6 +12879,10 @@ public abstract class ConsoleAssetPages
 
         bfg10kCharging    = true;
         bfg10kChargeStart = Time.time;
+
+        // The lock plate lights with the charge; the tick below keeps
+        // it facing the eye from here on.
+        Bfg10kLockHudShow();
 
         GameObject orb = GameObject.CreatePrimitive(PrimitiveType.Sphere);
         Object.Destroy(orb.GetComponent<Collider>());
@@ -13199,6 +13221,111 @@ public abstract class ConsoleAssetPages
         }
     }
 
+    // The red lock plate: "SYSTEM LOCK ENGAGED" bracketed in red,
+    // hanging just below the eye line for the whole charge - the
+    // reference footage's HUD locking onto the target before the
+    // shot. Built as a plain local TMP (never a Console asset: the
+    // room never hears it, only the shooter sees it), and rebuilt by
+    // the tick if anything takes it down mid-charge.
+    private static void Bfg10kLockHudShow()
+    {
+        if (bfg10kLockHud != null)
+            return;
+
+        VRRig rig = VRRig.LocalRig;
+
+        if (rig == null || rig.headMesh == null)
+            return;
+
+        GameObject hud = new("RIFTIX_Bfg10kLockHud");
+        TextMeshPro mesh = hud.AddComponent<TextMeshPro>();
+
+        mesh.text                   = "<< SYSTEM LOCK ENGAGED >>";
+        mesh.alignment              = TextAlignmentOptions.Center;
+        mesh.rectTransform.sizeDelta = new Vector2(0.75f, 0.12f);
+        mesh.enableAutoSizing       = true;
+        mesh.fontSize               = 0.06f;
+        mesh.fontSizeMin            = 0.02f;
+        mesh.fontSizeMax            = 0.3f;
+        mesh.textWrappingMode       = TextWrappingModes.NoWrap;
+        mesh.outlineColor           = Color.black;
+        mesh.outlineWidth           = 0.35f;
+        mesh.color                  = new Color(1f, 0.16f, 0.16f, 0f);
+
+        // The nametag font - it may be a frame or two late, so the
+        // tick keeps filling it in until it lands.
+        if (rig.playerText1 != null)
+            mesh.font = rig.playerText1.font;
+
+        bfg10kLockHud  = hud;
+        bfg10kLockText = mesh;
+    }
+
+    // Every frame of the charge: park the plate a little under arm's
+    // length out and a finger below the eye line, facing the eye with
+    // the same rule the nametags use (forward points AWAY from the
+    // viewer), then pulse it - slow and steady early, faster and
+    // harder as the clock runs out, so the last moments read as
+    // "about to go" in step with the orb's own flicker.
+    private static void Bfg10kLockHudTick(float t)
+    {
+        Bfg10kLockHudShow();
+
+        if (bfg10kLockHud == null || bfg10kLockText == null)
+            return;
+
+        Camera cam = Camera.main;
+
+        Transform head = VRRig.LocalRig != null && VRRig.LocalRig.headMesh != null
+                                 ? VRRig.LocalRig.headMesh.transform
+                                 : null;
+
+        Vector3 eye;
+
+        if (cam != null)
+            eye = cam.transform.position;
+        else if (head != null)
+            eye = head.position;
+        else
+            return;
+
+        Vector3 forward = cam != null ? cam.transform.forward : head.forward;
+        Vector3 up      = cam != null ? cam.transform.up      : head.up;
+
+        Transform plate = bfg10kLockHud.transform;
+
+        plate.position = eye + forward * 0.8f + up * -0.12f;
+        plate.rotation = Quaternion.LookRotation(plate.position - eye);
+        plate.localScale = Vector3.one * Mathf.Lerp(0.92f, 1.12f, t);
+
+        // The font lands late (as it does for the nametags) - the
+        // moment it exists, push ZTest to Always through an INSTANCED
+        // material so a wall you lean into can never swallow the
+        // plate, and so this never touches the shared font material.
+        if (!bfg10kLockZTest && bfg10kLockText.font != null)
+        {
+            bfg10kLockZTest = true;
+
+            try
+            {
+                bfg10kLockMat = bfg10kLockText.fontMaterial;
+
+                if (bfg10kLockMat != null)
+                    bfg10kLockMat.SetInt("_ZTest",
+                            (int)UnityEngine.Rendering.CompareFunction.Always);
+            }
+            catch { }
+        }
+
+        // Alpha: in over the first half second of the charge, then a
+        // heartbeat whose dips sharpen as t runs to one.
+        float fade  = Mathf.Clamp01(t / 0.5f);
+        float beat  = 0.5f + 0.5f * Mathf.Sin(Time.time * Mathf.Lerp(6f, 16f, t));
+        float alpha = fade * Mathf.Lerp(0.55f, 1f, beat * beat);
+
+        bfg10kLockText.color = new Color(1f, 0.16f, 0.16f, alpha);
+    }
+
     // Charge gone without firing (gun removed, admin right lost, room
     // change): the orb usually dies as a child of the gun, but the
     // STATE has to come down here too or the next A press thinks a
@@ -13233,6 +13360,22 @@ public abstract class ConsoleAssetPages
         bfg10kFeedMouth   = default;
         bfg10kFeedTop     = default;
         bfg10kFeedStart   = 0f;
+
+        // The lock plate is the charge's own HUD: it comes down with
+        // the charge like the orb, the disc and the feed. The ZTest
+        // material was INSTANCED off the font (never the font's own),
+        // so it is destroyed here too rather than left detached.
+        if (bfg10kLockHud != null)
+            Object.Destroy(bfg10kLockHud);
+
+        if (bfg10kLockMat != null)
+            Object.Destroy(bfg10kLockMat);
+
+        bfg10kLockHud   = null;
+        bfg10kLockText  = null;
+        bfg10kLockMat   = null;
+        bfg10kLockZTest = false;
+
         bfg10kCharging    = false;
         bfg10kChargeStart = 0f;
     }
@@ -13664,11 +13807,70 @@ public abstract class ConsoleAssetPages
         // point along the beam's own line - the hit visibly pushing
         // INTO the surface instead of being painted on it. Born only
         // on a real strike, gone inside three quarters of a second.
+        // The echo rides the same gate: the wider ring that rolls
+        // ACROSS the surface behind it, from the reference footage's
+        // hit - green shockwave over the target, white sparks after.
         GameObject impact    = null;
         Material  impactMat  = null;
+        GameObject echo      = null;
+        Material  echoMat    = null;
 
         if (struck)
         {
+            Vector3 outward = -front.normalized;
+
+            // The white hail: billboards that self-destroy, thrown
+            // from just IN FRONT of the surface so the burst spreads
+            // outward instead of half of it burying itself in the
+            // wall - plus the BFG's own physical sparks, tinted
+            // white here instead of the blast's green.
+            BfgParticleCloud(to + outward * 0.25f, 70,
+                    new Color(1f, 1f, 1f, 0.95f),
+                    new ParticleSystem.MinMaxCurve(8f, 19f),
+                    new ParticleSystem.MinMaxCurve(0.04f, 0.13f),
+                    0.6f, 0.8f, false);
+
+            BfgSparks(to + outward * 0.3f,
+                    new Color(1f, 1f, 1f), new Color(0.85f, 1f, 0.9f));
+
+            // The pop on the spot: one short white-green light spike
+            // on the hit, small numbers on purpose - the impact
+            // already carries its pool and flare, and a big one here
+            // is how a close wall greens the screen.
+            SsgFlashAt(to, 6f, 7f, 0.13f, new Color(0.8f, 1f, 0.85f));
+
+            echo = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            Object.Destroy(echo.GetComponent<Collider>());
+            echo.name = "RIFTIX_Bfg10kShockRing";
+            echo.transform.position = to + front.normalized * 0.3f;
+            echo.transform.rotation = Quaternion.FromToRotation(Vector3.up, front.normalized);
+
+            Renderer echoRenderer = echo.GetComponent<Renderer>();
+
+            if (echoRenderer != null)
+            {
+                echoMat = FinaleTransparentMaterial(new Color(0.8f, 1f, 0.85f, 0.8f));
+
+                if (echoMat != null)
+                    SetFxMaterial(echoRenderer, echoMat);
+                else
+                {
+                    Object.Destroy(echo);
+                    echo = null;
+                }
+            }
+            else
+            {
+                Object.Destroy(echo);
+                echo = null;
+            }
+
+            // Tracked like the muzzle's blast front, so a coroutine
+            // killed mid-flight cannot strand a wide ring in the
+            // room - the orphan sweep owns it too.
+            if (echo != null)
+                TrackBfg10kFx(echo);
+
             impact = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             Object.Destroy(impact.GetComponent<Collider>());
             impact.name = "RIFTIX_Bfg10kImpactRing";
@@ -13957,6 +14159,38 @@ public abstract class ConsoleAssetPages
                     }
                 }
 
+                // The wider shock rolling ACROSS the surface behind
+                // the pushing ring: it out-runs that ring, thins as
+                // it goes and is gone inside half a second - the
+                // green shockwave the reference footage throws over
+                // its target, on the same camera fade as everything
+                // else here so close range can never green the view.
+                if (echo != null)
+                {
+                    float roll = (Time.time - born) / 0.55f;
+
+                    if (roll >= 1f)
+                    {
+                        bfg10kBeams.Remove(echo);
+                        Object.Destroy(echo);
+                        echo = null;
+                    }
+                    else
+                    {
+                        float er = Mathf.Lerp(1f, 11f * Bfg10kScale,
+                                1f - (1f - roll) * (1f - roll));
+
+                        echo.transform.localScale = new Vector3(er * 2f, 0.22f, er * 2f);
+
+                        if (echoMat != null)
+                        {
+                            Bfg10kFadeSheath(echoMat,
+                                    echo.transform.position, echo.transform.position,
+                                    3f * Bfg10kScale, 0.75f * (1f - roll));
+                        }
+                    }
+                }
+
                 // The mouth cooling off: the afterglow swells a
                 // touch as it dies, alpha running to nothing over
                 // just over a second.
@@ -14016,6 +14250,12 @@ public abstract class ConsoleAssetPages
             Object.Destroy(impact);
         }
 
+        if (echo != null)
+        {
+            bfg10kBeams.Remove(echo);
+            Object.Destroy(echo);
+        }
+
         if (after != null)
         {
             bfg10kBeams.Remove(after);
@@ -14027,6 +14267,9 @@ public abstract class ConsoleAssetPages
         // the scene.
         if (impactMat != null)
             Object.Destroy(impactMat);
+
+        if (echoMat != null)
+            Object.Destroy(echoMat);
 
         if (afterMat != null)
             Object.Destroy(afterMat);
