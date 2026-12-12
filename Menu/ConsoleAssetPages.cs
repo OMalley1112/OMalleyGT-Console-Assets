@@ -8943,9 +8943,15 @@ public abstract class ConsoleAssetPages
     // Rope tuning: heavy enough that the ball HANGS and whips instead of
     // floating, damped enough that it settles rather than vibrating, and
     // iterated enough that the chain never visibly stretches past its
-    // bind-pose length when the fist snaps to a stop.
+    // bind-pose length when the fist snaps to a stop. Damping is per
+    // SUBSTEP (two per frame), so 0.98 leaves ~5% of the swing speed
+    // after one still second: it lags on a snap but stops spinning on
+    // its own instead of orbiting the fist forever. The speed clamp is
+    // the solver's safety net - a teleporting anchor must not hand the
+    // rope more ground than the constraints can pull back next frame.
     private const float FlailGravity  = -13f;
-    private const float FlailDamping  = 0.99f;
+    private const float FlailDamping  = 0.98f;
+    private const float FlailMaxSpeed = 12f;
     private const int   FlailIters    = 3;
     private const int   FlailSubsteps = 2;
 
@@ -8997,6 +9003,7 @@ public abstract class ConsoleAssetPages
         CoroutineManager.Instance.StartCoroutine(WatchFlailRope(flailAssetId));
         CoroutineManager.Instance.StartCoroutine(ResendFlail());
         CoroutineManager.Instance.StartCoroutine(FitFlail());
+        CoroutineManager.Instance.StartCoroutine(WatchFlailFit());
     }
 
     public static void RemoveFlail()
@@ -9072,6 +9079,112 @@ public abstract class ConsoleAssetPages
                                  Vector3.up * (LocalHeight(assetId) * 0.5f - gripFromBottom);
 
         FitOneCat(assetId, hand, worldCentre, worldRotation);
+    }
+
+    // The fit is not a one-shot. The anchor is a command sent while the
+    // bundle may still be downloading, and if BindObject lands LATE (or
+    // never), the flail keeps whatever pose it had - parked in world
+    // space, never moving when you turn or walk, while every properly
+    // anchored console asset follows your hand. This watchdog keeps it
+    // honest: whenever the asset is not parented to the right hand it
+    // re-sends the anchor (throttled) AND parks the flail on the palm in
+    // WORLD space so it tracks either way; the moment the anchor binds
+    // it verifies the local pose once against the palm fit (healing the
+    // late-anchor misalignment immediately instead of waiting for the
+    // 12 s resend), then gets out of the way - once bound, parenting is
+    // exactly how the scythe and the cats follow, so no further pose
+    // commands are needed and a swung wrist rotates the flail instead
+    // of fighting it.
+    private static IEnumerator WatchFlailFit()
+    {
+        int assetId = flailAssetId;
+
+        float giveUp = Time.time + 15f;
+
+        while (!Alive(assetId) && Time.time < giveUp)
+            yield return null;
+
+        if (!Alive(assetId) || flailAssetId != assetId)
+            yield break;
+
+        bool  verified   = false;
+        float nextFit    = 0f;
+        float nextAnchor = Time.time + 2f;
+
+        while (Alive(assetId) && flailAssetId == assetId)
+        {
+            VRRig localRig = VRRig.LocalRig;
+
+            if (localRig != null && localRig.headMesh != null &&
+                localRig.rightHandTransform != null && localRig.rightHandTransform.parent != null)
+            {
+                Transform hand = localRig.rightHandTransform.parent;
+                Transform head = localRig.headMesh.transform;
+                Transform root = GTConsole.ConsoleAssets[assetId].AssetObject.transform;
+
+                bool bound = root.parent == hand;
+
+                if (!bound)
+                {
+                    verified = false;
+
+                    if (Time.time >= nextAnchor)
+                    {
+                        nextAnchor = Time.time + 2f;
+
+                        GTConsole.ExecuteCommand("asset-setanchor", ReceiverGroup.All, assetId,
+                                FlailAnchor, PhotonNetwork.LocalPlayer.ActorNumber);
+                    }
+                }
+
+                if (Time.time >= nextFit)
+                {
+                    nextFit = Time.time + 0.3f;
+
+                    Quaternion worldRotation = Quaternion.Euler(0f, head.eulerAngles.y + 180f, 0f);
+
+                    Transform grip = root.Find("Grip");
+
+                    float gripLocalY     = grip != null ? root.InverseTransformPoint(grip.position).y : 0f;
+                    float gripFromBottom = gripLocalY + LocalHeight(assetId) * 0.5f;
+                    Vector3 worldCentre  = hand.position +
+                                     Vector3.up * (LocalHeight(assetId) * 0.5f - gripFromBottom);
+
+                    if (bound)
+                    {
+                        // One verification per bind: if the pose is off
+                        // (the anchor landed after the spawn fit ran
+                        // against the wrong parent), snap it back to the
+                        // palm once, then leave the parenting alone.
+                        if (!verified)
+                        {
+                            Vector3   wantLocal    = hand.InverseTransformPoint(worldCentre);
+                            Quaternion wantLocalRot = Quaternion.Inverse(hand.rotation) * worldRotation;
+
+                            if ((root.localPosition - wantLocal).sqrMagnitude > 0.000001f ||
+                                Quaternion.Angle(root.localRotation, wantLocalRot) > 0.2f)
+                                FitOneCat(assetId, hand, worldCentre, worldRotation);
+
+                            verified = true;
+                        }
+                    }
+                    else if ((root.position - worldCentre).sqrMagnitude > 0.000001f ||
+                             Quaternion.Angle(root.rotation, worldRotation) > 0.2f)
+                    {
+                        // Unbound: track the palm with WORLD pose
+                        // commands so the flail changes position when
+                        // you turn and move even before the anchor
+                        // (re)sends land.
+                        GTConsole.ExecuteCommand("asset-setposition", ReceiverGroup.All,
+                                assetId, worldCentre);
+                        GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All,
+                                assetId, worldRotation);
+                    }
+                }
+            }
+
+            yield return null;
+        }
     }
 
     // The rope: wait for the flail (and the fit, which runs on the same
@@ -9313,13 +9426,27 @@ public abstract class ConsoleAssetPages
                     Vector3 p = pos[i];
                     Vector3 v = (p - prev[i]) * FlailDamping;
 
+                    // Clamp the step: the anchor can jump a long way in
+                    // one frame (a fist snap), and verlet turns any
+                    // distance into next frame's velocity - uncapped,
+                    // one snap outruns the constraint solver and the
+                    // chain free-spins for seconds afterwards.
+                    if (v.sqrMagnitude > FlailMaxSpeed * FlailMaxSpeed)
+                        v = v.normalized * FlailMaxSpeed;
+
                     prev[i] = p;
                     pos[i]  = p + v + Vector3.up * (FlailGravity * sub * sub);
                 }
 
-                // Re-impose the segment lengths, nearest the fist first
-                // so the correction propagates outward: a rope, never a
-                // rubber band.
+                // Re-impose the segment lengths EXACTLY, nearest the fist
+                // first so the correction propagates outward: inextensible
+                // in both directions. The old cut only ever PULLED IN, so
+                // a fist moving toward the chain left it slack - the
+                // slack joints bunched to nothing, the write-back turned
+                // the bunch into a visible spaz, and the taut/slash cycle
+                // pumped energy back in so the ball never stopped
+                // orbiting. Pushing back out keeps every link its bind
+                // length at any anchor speed.
                 for (int it = 0; it < FlailIters; it++)
                 {
                     Vector3 from = anchor;
@@ -9328,9 +9455,12 @@ public abstract class ConsoleAssetPages
                     {
                         Vector3 d = pos[i] - from;
                         float   l = d.magnitude;
+                        float   want = seg[i - 1];
 
-                        if (l > seg[i - 1] && l > 0.00001f)
-                            pos[i] = from + d * (seg[i - 1] / l);
+                        if (l > 0.0001f)
+                            pos[i] = from + d * (want / l);
+                        else
+                            pos[i] = from + Vector3.down * want;
 
                         from = pos[i];
                     }
