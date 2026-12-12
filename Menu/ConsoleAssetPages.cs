@@ -12262,14 +12262,16 @@ public abstract class ConsoleAssetPages
 
     // The charge orb itself: a child of the gun, so it dies with the
     // gun; the point light rides the same object. The charge VFX
-    // (pulse shell + sparks) are children of the ORB, so the cleanup
-    // that kills the orb takes them too.
+    // (halo, pulse ring + sparks) are children of the ORB, so the
+    // cleanup that kills the orb takes them too.
     private static GameObject bfg10kOrb;
     private static Light      bfg10kOrbLight;
 
     // Ramp targets for those, animated every frame in GrowOrb.
     private static GameObject      bfg10kOrbPulse;
     private static Material        bfg10kOrbPulseMat;
+    private static GameObject      bfg10kOrbHalo;
+    private static Material        bfg10kOrbHaloMat;
     private static ParticleSystem  bfg10kOrbSparks;
 
     // Lock-on beams standing in the room, kept so DropBfg10kFX can
@@ -12969,6 +12971,42 @@ public abstract class ConsoleAssetPages
         return bfg10kBeamTex;
     }
 
+    // Round version of the strip: solid to just past the middle,
+    // smooth to nothing at the rim - a glow with a hot body and NO
+    // silhouette edge. Everything that should read as light rather
+    // than an object carries it: the orb's halo, the floor pool,
+    // the sparks.
+    private static Texture2D bfg10kGlowTex;
+
+    private static Texture2D Bfg10kGlowTexture()
+    {
+        if (bfg10kGlowTex != null)
+            return bfg10kGlowTex;
+
+        const int size = 128;
+        bfg10kGlowTex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        bfg10kGlowTex.wrapMode = TextureWrapMode.Clamp;
+
+        float centre = (size - 1) * 0.5f;
+
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                float d = Mathf.Sqrt(((x - centre) * (x - centre))
+                                   + ((y - centre) * (y - centre))) / centre;
+                float f = Mathf.Clamp01((d - 0.4f) / 0.6f);
+                float a = 1f - f * f * (3f - 2f * f);
+
+                bfg10kGlowTex.SetPixel(x, y, new Color(1f, 1f, 1f, a));
+            }
+        }
+
+        bfg10kGlowTex.Apply();
+
+        return bfg10kGlowTex;
+    }
+
     // Two crossed quads carrying that strip on ONE shared material,
     // so the camera fade drives both at once. Each quad's local Y
     // runs down the beam (the gradient falls ACROSS the tube), and
@@ -13070,9 +13108,12 @@ public abstract class ConsoleAssetPages
 
         Renderer orbRenderer = orb.GetComponent<Renderer>();
 
+        // White-hot CORE, not a flat green ball: the green halo
+        // (below) billboards over this, so the read is plasma - a
+        // blinding centre burning through green fire.
         if (orbRenderer != null)
         {
-            Material material = FinaleOpaqueMaterial(new Color(0.55f, 1f, 0.55f));
+            Material material = FinaleOpaqueMaterial(new Color(1f, 1f, 0.95f));
 
             if (material != null)
                 SetFxMaterial(orbRenderer, material);
@@ -13088,12 +13129,43 @@ public abstract class ConsoleAssetPages
         bfg10kOrb      = orb;
         bfg10kOrbLight = light;
 
+        // The halo: a soft radial glow billboarded onto the eye and
+        // sized off the orb's own swell. The old look was a solid
+        // green sphere - a hard silhouette from every angle, the
+        // tell-tale "primitive ball" read. This has no edge at all:
+        // the core sphere occludes its middle, so what shows is the
+        // glow spilling around the white centre.
+        GameObject halo = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        Object.Destroy(halo.GetComponent<Collider>());
+        halo.name = "RIFTIX_Bfg10kHalo";
+        halo.transform.SetParent(orb.transform, false);
+
+        Renderer haloRenderer = halo.GetComponent<Renderer>();
+
+        if (haloRenderer != null)
+        {
+            Material haloMat = FinaleTransparentMaterial(new Color(0.55f, 1f, 0.6f, 0.6f));
+
+            if (haloMat != null)
+            {
+                haloMat.mainTexture = Bfg10kGlowTexture();
+                SetFxMaterial(haloRenderer, haloMat);
+
+                bfg10kOrbHalo    = halo;
+                bfg10kOrbHaloMat = haloMat;
+            }
+            else
+            {
+                Object.Destroy(halo);
+            }
+        }
+
         // Charge VFX, both parented to the orb so one Destroy takes
-        // the lot: a pulse shell that rolls off the sphere twice a
+        // the lot: a pulse ring that rolls off the orb twice a
         // second, and green sparks that crackle around it. The clock
         // ramps both in GrowOrb - a few sparks at the start, a
         // storm by the last second.
-        GameObject pulse = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        GameObject pulse = GameObject.CreatePrimitive(PrimitiveType.Quad);
         Object.Destroy(pulse.GetComponent<Collider>());
         pulse.name = "RIFTIX_Bfg10kPulse";
         pulse.transform.SetParent(orb.transform, false);
@@ -13103,6 +13175,12 @@ public abstract class ConsoleAssetPages
         if (pulseRenderer != null)
         {
             Material pulseMat = FinaleTransparentMaterial(new Color(0.5f, 1f, 0.55f, 0.45f));
+
+            // The wavefront band: the ripple reads as a RING
+            // expanding off the orb, not a hard-edged shell sphere
+            // - billboarded onto the eye in GrowOrb.
+            if (pulseMat != null)
+                pulseMat.mainTexture = GetShockwaveTexture();
 
             if (pulseMat != null)
             {
@@ -13156,8 +13234,14 @@ public abstract class ConsoleAssetPages
         {
             Material sparkMat = FinaleTransparentMaterial(new Color(0.65f, 1f, 0.6f, 0.95f));
 
+            // Round soft sparks, not little green SQUARES: the
+            // default particle quad with no texture is a flat box,
+            // which is half of why the charge read as fake.
             if (sparkMat != null)
+            {
+                sparkMat.mainTexture = Bfg10kGlowTexture();
                 SetFxMaterial(sparksRenderer, sparkMat);
+            }
         }
 
         bfg10kOrbSparks = sparks;
@@ -13186,6 +13270,12 @@ public abstract class ConsoleAssetPages
             {
                 discMat = FinaleTransparentMaterial(new Color(0.45f, 1f, 0.5f, 0.2f));
 
+                // Soft-edged pool: the flat cylinder disc had a hard
+                // circle burned into the floor. The round glow
+                // texture fades it out at the rim instead.
+                if (discMat != null)
+                    discMat.mainTexture = Bfg10kGlowTexture();
+
                 if (discMat != null)
                     SetFxMaterial(discRenderer, discMat);
                 else
@@ -13205,10 +13295,10 @@ public abstract class ConsoleAssetPages
         // meets the orb at the mouth. Parented to the GUN so it
         // aims with the barrel, and hung just above the highest
         // metal (top found off the renderers at runtime) so nothing
-        // occludes it.
-        GameObject feed = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        Object.Destroy(feed.GetComponent<Collider>());
-        feed.name = "RIFTIX_Bfg10kFeed";
+        // occludes it. Two crossed quads on the soft strip texture,
+        // not a hard cube - same treatment as the beams, same
+        // reason: a stretched cube shows box edges from every angle.
+        GameObject feed = new("RIFTIX_Bfg10kFeed");
         feed.transform.SetParent(gun, false);
 
         Vector3 mouthLocal = muzzle != null
@@ -13230,20 +13320,17 @@ public abstract class ConsoleAssetPages
         bfg10kFeedStart = mouthLocal.z - Bfg10kMeshLen * 0.98f;
         bfg10kFeedTop   = new Vector3(mouthLocal.x, topLocal + 0.6f, 0f);
 
-        Renderer feedRenderer = feed.GetComponent<Renderer>();
-        Material feedMat      = null;
+        Material feedMat = FinaleTransparentMaterial(new Color(0.6f, 1f, 0.6f, 0.5f));
 
-        if (feedRenderer != null)
+        if (feedMat != null)
         {
-            feedMat = FinaleTransparentMaterial(new Color(0.6f, 1f, 0.6f, 0.5f));
-
-            if (feedMat != null)
-                SetFxMaterial(feedRenderer, feedMat);
-            else
-            {
-                Object.Destroy(feed);
-                feed = null;
-            }
+            feedMat.mainTexture = Bfg10kBeamTexture();
+            Bfg10kMakeGlow(feed, feedMat, 0.7f, 1f);
+        }
+        else
+        {
+            Object.Destroy(feed);
+            feed = null;
         }
 
         bfg10kFeed    = feed;
@@ -13304,6 +13391,36 @@ public abstract class ConsoleAssetPages
             shape.radius = Mathf.Lerp(0.3f, 1.2f, k);
         }
 
+        // The halo: billboarded onto the eye and breathing with the
+        // charge - green fire climbing around the white core as the
+        // clock runs out. The core sphere occludes the glow's middle
+        // by depth, so what shows is the spill around the centre.
+        if (bfg10kOrbHalo != null)
+        {
+            bfg10kOrbHalo.transform.localScale = Vector3.one * 2.2f;
+
+            if (Bfg10kEye(out Vector3 haloEye))
+            {
+                Vector3 toEye = haloEye - bfg10kOrbHalo.transform.position;
+
+                if (toEye.sqrMagnitude > 0.0001f)
+                    bfg10kOrbHalo.transform.rotation = Quaternion.LookRotation(toEye.normalized);
+            }
+
+            if (bfg10kOrbHaloMat != null)
+            {
+                float haloRadius = bfg10kOrbHalo.transform.lossyScale.x * 0.5f;
+
+                // Camera fade like everything else here: standing
+                // inside the glow dims it instead of washing the
+                // view green.
+                Bfg10kFadeSheath(bfg10kOrbHaloMat,
+                        bfg10kOrbHalo.transform.position,
+                        bfg10kOrbHalo.transform.position,
+                        haloRadius, Mathf.Lerp(0.35f, 0.8f, k));
+            }
+        }
+
         // The pulse shell: one wave rolling off the orb every half
         // second, fading as it expands - the classic charge-up ring.
         if (bfg10kOrbPulse != null)
@@ -13311,6 +13428,17 @@ public abstract class ConsoleAssetPages
             float phase = Mathf.Repeat((Time.time - bfg10kChargeStart) * 2f, 1f);
 
             bfg10kOrbPulse.transform.localScale = Vector3.one * (1.1f + phase * 0.45f);
+
+            // The ripple is a flat ring now, so it has to LOOK at
+            // you: world rotation set every frame, parent-proof.
+            if (Bfg10kEye(out Vector3 pulseEye))
+            {
+                Vector3 toEye = pulseEye - bfg10kOrbPulse.transform.position;
+
+                if (toEye.sqrMagnitude > 0.0001f)
+                    bfg10kOrbPulse.transform.rotation =
+                            Quaternion.LookRotation(toEye.normalized);
+            }
 
             if (bfg10kOrbPulseMat != null)
             {
@@ -13369,7 +13497,7 @@ public abstract class ConsoleAssetPages
             bfg10kFeed.transform.localPosition = new Vector3(
                     bfg10kFeedTop.x, bfg10kFeedTop.y,
                     (bfg10kFeedStart + endZ) * 0.5f);
-            bfg10kFeed.transform.localScale = new Vector3(width, width, len);
+            Bfg10kSizeGlow(bfg10kFeed.transform, width, len);
 
             if (bfg10kFeedMat != null)
             {
@@ -13979,6 +14107,8 @@ public abstract class ConsoleAssetPages
         bfg10kOrbLight    = null;
         bfg10kOrbPulse    = null;
         bfg10kOrbPulseMat = null;
+        bfg10kOrbHalo     = null;
+        bfg10kOrbHaloMat  = null;
         bfg10kOrbSparks   = null;
         bfg10kDisc        = null;
         bfg10kDiscMat     = null;
