@@ -9176,6 +9176,24 @@ public abstract class ConsoleAssetPages
             yield break;
         }
 
+        // The anchor is the HANDLE's own bone (root, child of Flail_ARM)
+        // and it must LEAVE the pool here: the nearest-neighbour walk
+        // below only skips it on the first pick, so it used to come back
+        // in as a free rope joint - the write-back then overwrote its
+        // world transform every frame with a simulated point, dragging
+        // the handle mesh (skinned to that very bone) out of the palm
+        // until the whole model sank through the air and tumbled. Rigid
+        // in the fist, rope starts at the first link.
+        pool.Remove(attach);
+
+        if (pool.Count < 2)
+        {
+            UnityEngine.Debug.Log("[RIFTIX] Flail rope: only " + pool.Count +
+                    " free bones after anchoring - rigid fallback");
+
+            yield break;
+        }
+
         List<Transform> bones = new();
         List<Vector3>   rest  = new();
 
