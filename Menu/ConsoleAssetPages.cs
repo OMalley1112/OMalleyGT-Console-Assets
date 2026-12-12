@@ -12221,8 +12221,8 @@ public abstract class ConsoleAssetPages
     // charge does to its barrel: every material on the spawn that
     // already carries an emission colour (the side panel, the charge
     // strips, the mouth glow) is captured once, then boosted with
-    // the clock so the panels BLAZE green - whitening and flickering
-    // like an arc over the last third - with white-green slivers
+    // the clock so the panels BLAZE green - flickering harder as it
+    // runs out, never going white - with white-green slivers
     // crackling over the glowing parts. At the fire they pop
     // white-green and decay back to the baked glow inside half a
     // second; a cancelled charge restores immediately. Materials are
@@ -13293,12 +13293,18 @@ public abstract class ConsoleAssetPages
         bfg10kLockText = mesh;
     }
 
-    // Every frame of the charge: park the plate a little under arm's
-    // length out and a finger below the eye line, facing the eye with
-    // the same rule the nametags use (forward points AWAY from the
-    // viewer), then pulse it - slow and steady early, faster and
-    // harder as the clock runs out, so the last moments read as
-    // "about to go" in step with the orb's own flicker.
+    // Every frame of the charge: keep the plate parented to the
+    // VIEW - the head target (the HMD's own transform, exactly
+    // where you look) with the camera as the desktop fallback - a
+    // fixed local offset a little under arm's length out and a
+    // finger below the eye line. The first cut world-positioned it
+    // every frame off a forward that did not match what the window
+    // shows, and it parked in the bottom-left corner of every
+    // screenshot; a local offset on the right parent is correct by
+    // construction and cannot drift. Then pulse it - slow and
+    // steady early, faster and harder as the clock runs out, so the
+    // last moments read as "about to go" in step with the orb's
+    // own flicker.
     private static void Bfg10kLockHudTick(float t)
     {
         Bfg10kLockHudShow();
@@ -13306,29 +13312,45 @@ public abstract class ConsoleAssetPages
         if (bfg10kLockHud == null || bfg10kLockText == null)
             return;
 
+        VRRig rig = VRRig.LocalRig;
         Camera cam = Camera.main;
 
-        Transform head = VRRig.LocalRig != null && VRRig.LocalRig.headMesh != null
-                                 ? VRRig.LocalRig.headMesh.transform
-                                 : null;
+        Transform parent = null;
 
-        Vector3 eye;
+        if (rig != null && rig.head != null && rig.headMesh != null)
+        {
+            parent = rig.head.rigTarget != null
+                    ? rig.head.rigTarget.transform
+                    : rig.headMesh.transform;
+        }
+        else if (cam != null)
+        {
+            parent = cam.transform;
+        }
 
-        if (cam != null)
-            eye = cam.transform.position;
-        else if (head != null)
-            eye = head.position;
-        else
+        if (parent == null)
             return;
-
-        Vector3 forward = cam != null ? cam.transform.forward : head.forward;
-        Vector3 up      = cam != null ? cam.transform.up      : head.up;
 
         Transform plate = bfg10kLockHud.transform;
 
-        plate.position = eye + forward * 0.8f + up * -0.12f;
-        plate.rotation = Quaternion.LookRotation(plate.position - eye);
-        plate.localScale = Vector3.one * Mathf.Lerp(0.92f, 1.12f, t);
+        if (plate.parent != parent)
+        {
+            plate.SetParent(parent, false);
+            plate.localPosition = new Vector3(0f, -0.12f, 0.8f);
+            plate.localRotation = Quaternion.identity;
+        }
+
+        // The rig is scaled to the player's height: cancel the
+        // parent's scale so the plate keeps its world size, then
+        // let it swell slightly with the clock.
+        Vector3 ps = parent.lossyScale;
+
+        Vector3 inv = new Vector3(
+                Mathf.Abs(ps.x) < 0.0001f ? 1f : 1f / ps.x,
+                Mathf.Abs(ps.y) < 0.0001f ? 1f : 1f / ps.y,
+                Mathf.Abs(ps.z) < 0.0001f ? 1f : 1f / ps.z);
+
+        plate.localScale = inv * Mathf.Lerp(0.92f, 1.12f, t);
 
         // The font lands late (as it does for the nametags) - the
         // moment it exists, push ZTest to Always through an INSTANCED
@@ -13359,19 +13381,26 @@ public abstract class ConsoleAssetPages
     }
 
     // Every frame of the charge: the emissive parts climb from
-    // their baked glow toward a full blaze, flickering harder as the
-    // clock runs out and whitening over the last third, then the
-    // arcs crackle over them. Nothing to restore here - the base
-    // colours live in bfg10kGlowE and the restore is Drop's job.
+    // their baked glow toward a full blaze, flickering harder as
+    // the clock runs out - always GREEN, like the reference
+    // footage's strip - then the arcs crackle over them. Nothing to
+    // restore here - the base colours live in bfg10kGlowE and the
+    // restore is Drop's job.
     private static void Bfg10kChargePanels(float t)
     {
         if (bfg10kGlowM == null && !Bfg10kCaptureGlow(true))
             return;
 
-        float boost = Mathf.Lerp(1f, 9f, t * t);
+        // Stays GREEN the whole way: the reference footage's strip
+        // is saturated green even at full burn - the only white in
+        // the charge comes from the ARCS, never from the panel.
+        // The boost is deliberately capped: the first cut ran to
+        // nine-times plus a white tint and the panel's bright
+        // albedo blew straight past it, so the game showed a WHITE
+        // panel with green symbols instead of a blazing green one.
+        float boost = Mathf.Lerp(1f, 3.5f, t * t);
         float noise = Mathf.PerlinNoise(Time.time * 26f, 5.1f);
         float flick = 1f + t * (noise - 0.5f) * 0.9f;
-        float white = Mathf.Clamp01((t - 0.6f) / 0.4f);
 
         for (int i = 0; i < bfg10kGlowM.Length; i++)
         {
@@ -13383,10 +13412,7 @@ public abstract class ConsoleAssetPages
             if (!bfg10kGlowK[i])
                 m.EnableKeyword("_EMISSION");
 
-            Color c = bfg10kGlowE[i] * (boost * flick);
-            Color hot = new Color(0.8f, 1f, 0.85f) * (boost * 0.7f);
-
-            m.SetColor("_EmissionColor", Color.Lerp(c, hot, white));
+            m.SetColor("_EmissionColor", bfg10kGlowE[i] * (boost * flick));
         }
 
         Bfg10kArcTick(t);
@@ -13542,21 +13568,73 @@ public abstract class ConsoleAssetPages
             Renderer host = bfg10kGlowR[
                     UnityEngine.Random.Range(0, bfg10kGlowR.Length)];
 
-            if (host == null)
+            if (host == null || host.transform == null)
             {
                 bfg10kArcUntil[i] = Time.time + 0.2f;
                 continue;
             }
 
-            Bounds b    = host.bounds;
-            float  span = b.extents.magnitude;
-            float  len  = span * UnityEngine.Random.Range(0.25f, 0.55f);
+            // Sizing off the host's MESH bounds, in the host's own
+            // space with the arc re-parented onto it: the first cut
+            // used the world bounds' diagonal (metres long on this
+            // seventy metre gun) at a fully random orientation, and
+            // the game showed a pale plank lying across the barrel.
+            // Now the sliver lies ALONG the mesh's longest axis,
+            // inside its extents, thin as a wire - current running
+            // under the panel glass, not a stripe painted on it.
+            MeshFilter filter = host.GetComponent<MeshFilter>();
 
-            arc.transform.position = b.center +
-                    UnityEngine.Random.insideUnitSphere * span * 0.4f;
-            arc.transform.rotation = UnityEngine.Random.rotation;
-            arc.transform.localScale =
-                    new Vector3(len, len * 0.05f, len * 0.05f);
+            Vector3 centre;
+            Vector3 ext;
+
+            if (filter != null && filter.sharedMesh != null)
+            {
+                centre = filter.sharedMesh.bounds.center;
+                ext    = filter.sharedMesh.bounds.extents;
+            }
+            else
+            {
+                // Last resort (a skinned host): world AABB roughly
+                // converted back into the host's local space.
+                Bounds  wb = host.bounds;
+                Vector3 wv = host.transform.InverseTransformVector(wb.extents);
+
+                centre = host.transform.InverseTransformPoint(wb.center);
+                ext    = new Vector3(Mathf.Abs(wv.x), Mathf.Abs(wv.y), Mathf.Abs(wv.z));
+            }
+
+            float longest = Mathf.Max(ext.x, Mathf.Max(ext.y, ext.z));
+
+            if (longest < 0.001f)
+            {
+                bfg10kArcUntil[i] = Time.time + 0.2f;
+                continue;
+            }
+
+            float len = longest * UnityEngine.Random.Range(0.5f, 0.85f);
+            Vector3 thick = new Vector3(
+                    Mathf.Max(0.01f, ext.x * 0.5f),
+                    Mathf.Max(0.01f, ext.y * 0.5f),
+                    Mathf.Max(0.01f, ext.z * 0.5f));
+            Vector3 scale;
+
+            if (ext.x >= ext.y && ext.x >= ext.z)
+                scale = new Vector3(len, thick.y, thick.z);
+            else if (ext.y >= ext.x && ext.y >= ext.z)
+                scale = new Vector3(thick.x, len, thick.z);
+            else
+                scale = new Vector3(thick.x, thick.y, len);
+
+            Vector3 spot = centre + new Vector3(
+                    UnityEngine.Random.Range(-0.55f, 0.55f) * ext.x,
+                    UnityEngine.Random.Range(-0.55f, 0.55f) * ext.y,
+                    UnityEngine.Random.Range(-0.55f, 0.55f) * ext.z);
+
+            arc.transform.SetParent(host.transform, false);
+            arc.transform.localPosition = spot;
+            arc.transform.localRotation =
+                    Quaternion.Euler(0f, 0f, UnityEngine.Random.Range(-14f, 14f));
+            arc.transform.localScale = scale;
 
             arc.SetActive(true);
             bfg10kArcUntil[i] = Time.time +
@@ -13647,7 +13725,7 @@ public abstract class ConsoleAssetPages
         }
 
         float k     = 1f - age / 0.45f;
-        float boost = 1f + 7f * k * k;
+        float boost = 1f + 4f * k * k;
         float noise = Mathf.PerlinNoise(Time.time * 40f, 9.4f);
 
         for (int i = 0; i < bfg10kGlowM.Length; i++)
