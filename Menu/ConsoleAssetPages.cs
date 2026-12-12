@@ -12220,7 +12220,10 @@ public abstract class ConsoleAssetPages
     // The gun's own light show, exactly what the reference footage's
     // charge does to its barrel: every material on the spawn that
     // already carries an emission colour (the side panel, the charge
-    // strips, the mouth glow) is captured once, then boosted with
+    // strips, the mouth glow - plus, with a synthetic GREEN base
+    // because the pack ships those black, the barrel's loader slot
+    // and the two side panels around it) is captured once, then
+    // boosted with
     // the clock so the panels BLAZE green - flickering harder as it
     // runs out, never going white - with white-green slivers
     // crackling over the glowing parts. At the fire they pop
@@ -12234,6 +12237,8 @@ public abstract class ConsoleAssetPages
     // on the gun, so the crackle still reads.
     private static Material[] bfg10kGlowM;
     private static Color[]    bfg10kGlowE;
+    private static Color[]    bfg10kGlowC;    // what the ramp multiplies: true colour, or
+                                              // synthetic green for the barrel's black parts
     private static bool[]     bfg10kGlowK;    // _EMISSION was ON at capture
     private static Renderer[] bfg10kGlowR;
     private static float      bfg10kGlowFlash = -10f;
@@ -12325,7 +12330,7 @@ public abstract class ConsoleAssetPages
             GTConsole.ExecuteCommand("asset-setrotation", ReceiverGroup.All, bfg10kAssetId, bfg10kPlacedRot);
         }
 
-        NotifiLib.SendNotification("BFG 10000 standing on the ground ahead - the right stick turns it to aim. Press A (or keyboard M on PC): ten seconds charging, then it fires itself - a long green beam slams into the wall in front plus a lock beam on every RIFTIX player.");
+        NotifiLib.SendNotification("BFG 10000 standing on the ground ahead - it's solid, so walk up and climb it. The right stick turns it to aim. Press A (or keyboard M on PC): ten seconds charging, then it fires itself - a long green beam slams into the wall in front plus a lock beam on every RIFTIX player.");
 
         // Seed the A edge from whatever the button is doing right now,
         // so a button held over from the spawn press cannot read as a
@@ -12432,6 +12437,55 @@ public abstract class ConsoleAssetPages
         return true;
     }
 
+    // The cannon is climbable: box colliders fitted to every mesh
+    // on the spawn. The pack ships NONE - the console's own
+    // asset-destroycolliders sweeps an empty set - so before this
+    // the seventy metre gun was a hologram you walked straight
+    // through. The one second of delay puts the fit AFTER the
+    // spawn-time and twelve-second destroycolliders sweeps (the
+    // resend re-runs Fit, so this one hook covers both), and the
+    // check inside makes it idempotent: a collider already fitted
+    // is never doubled. Our own FX are named RIFTIX_ and are never
+    // fitted - the charge orb and the arcs must stay harmless to
+    // the shot and to your hands - and the shot itself skips gun
+    // children, so the beam leaves the muzzle exactly as before.
+    private static IEnumerator Bfg10kFitColliders()
+    {
+        int id = bfg10kAssetId;
+
+        yield return new WaitForSeconds(1f);
+
+        if (!Alive(id) || bfg10kAssetId != id)
+            yield break;
+
+        foreach (MeshFilter filter in GTConsole.ConsoleAssets[id].AssetObject
+                .GetComponentsInChildren<MeshFilter>(true))
+        {
+            if (filter == null || filter.sharedMesh == null)
+                continue;
+
+            if (filter.gameObject.name.StartsWith("RIFTIX_"))
+                continue;
+
+            if (filter.GetComponent<Collider>() != null)
+                continue;
+
+            Bounds bounds = filter.sharedMesh.bounds;
+
+            if (bounds.size.sqrMagnitude < 0.0001f)
+                continue;
+
+            BoxCollider box = filter.gameObject.AddComponent<BoxCollider>();
+
+            // Mesh space, not world: the box scales and turns with
+            // the gun's own transform, so the aim's right stick
+            // carries it and the seventy metre scale lands it on
+            // the visible surface without any tuning here.
+            box.center = bounds.center;
+            box.size   = bounds.size;
+        }
+    }
+
     // Wait out the bundle, then hand the gun its pose: the remembered
     // plant if there is one (the resend path - same spot as before),
     // a fresh plant if the spawn-time one never ran (no rig yet).
@@ -12462,6 +12516,10 @@ public abstract class ConsoleAssetPages
         // room sees the same giant gun you do.
         GTConsole.ExecuteCommand("asset-setscale", ReceiverGroup.All, assetId,
                 Vector3.one * Bfg10kScale);
+
+        // Solid a second later - after any destroycolliders sweep
+        // queued ahead of it - so you can walk up and climb it.
+        CoroutineManager.Instance.StartCoroutine(Bfg10kFitColliders());
     }
 
     // Register a beam-scoped object with its born time. Everything
@@ -13402,6 +13460,10 @@ public abstract class ConsoleAssetPages
         float noise = Mathf.PerlinNoise(Time.time * 26f, 5.1f);
         float flick = 1f + t * (noise - 0.5f) * 0.9f;
 
+        // What climbs: the true colour where the pack already glows,
+        // the synthetic green on the barrel's black-emission parts.
+        Color[] bases = bfg10kGlowC ?? bfg10kGlowE;
+
         for (int i = 0; i < bfg10kGlowM.Length; i++)
         {
             Material m = bfg10kGlowM[i];
@@ -13412,7 +13474,7 @@ public abstract class ConsoleAssetPages
             if (!bfg10kGlowK[i])
                 m.EnableKeyword("_EMISSION");
 
-            m.SetColor("_EmissionColor", bfg10kGlowE[i] * (boost * flick));
+            m.SetColor("_EmissionColor", bases[i] * (boost * flick));
         }
 
         Bfg10kArcTick(t);
@@ -13432,12 +13494,24 @@ public abstract class ConsoleAssetPages
 
         List<Material> mats = new();
         List<Color>    cols = new();
+        List<bool>     bars = new();
         List<bool>     keys = new();
         List<Renderer> hosts = new();
 
         foreach (Renderer r in rends)
         {
             bool emissive = false;
+
+            // The barrel: the loader slot (the dark panel the
+            // reference footage's strip runs through) and the two
+            // side panels around it. The pack ships all three with
+            // BLACK emission - each has its own material, so
+            // lighting them by name lights no other part - yet this
+            // is exactly the slot that has to blaze. They are
+            // captured too, with a synthetic green charge base; the
+            // true original (black) still goes into cols, so the
+            // restore puts back precisely what shipped.
+            bool barrel = r.name.Contains("Loader") || r.name.Contains("Side_Body");
 
             foreach (Material m in r.sharedMaterials)
             {
@@ -13446,10 +13520,11 @@ public abstract class ConsoleAssetPages
 
                 Color e = m.GetColor("_EmissionColor");
 
-                // Only the parts that already glow: the panel and
-                // the strips. The dark body's black emission stays
-                // black however hard it is multiplied.
-                if (e.maxColorComponent < 0.02f)
+                // Only the parts that already glow - plus the
+                // barrel, by name. The rest of the dark body's
+                // black emission stays black however hard it is
+                // multiplied.
+                if (e.maxColorComponent < 0.02f && !barrel)
                     continue;
 
                 if (mats.Contains(m))
@@ -13460,6 +13535,7 @@ public abstract class ConsoleAssetPages
 
                 mats.Add(m);
                 cols.Add(e);
+                bars.Add(barrel);
                 keys.Add(m.IsKeywordEnabled("_EMISSION"));
                 emissive = true;
             }
@@ -13479,6 +13555,15 @@ public abstract class ConsoleAssetPages
         bfg10kGlowE = cols.ToArray();
         bfg10kGlowK = keys.ToArray();
         bfg10kGlowR = hosts.Count > 0 ? hosts.ToArray() : null;
+
+        // What the ramp MULTIPLIES: the true colour for everything
+        // that already glowed, a saturated green for the barrel's
+        // black-emission parts - zero times any boost is still
+        // zero, so those need a base to climb from.
+        bfg10kGlowC = new Color[cols.Count];
+
+        for (int i = 0; i < cols.Count; i++)
+            bfg10kGlowC[i] = bars[i] ? new Color(0.10f, 0.95f, 0.30f) : cols[i];
 
         if (withArcs)
             Bfg10kMakeArcs();
@@ -13666,6 +13751,7 @@ public abstract class ConsoleAssetPages
 
         bfg10kGlowM = null;
         bfg10kGlowE = null;
+        bfg10kGlowC = null;
         bfg10kGlowK = null;
         bfg10kGlowR = null;
 
