@@ -12932,43 +12932,158 @@ public abstract class ConsoleAssetPages
         return false;
     }
 
-    // The glow strip: solid down the middle of its width, smooth to
-    // nothing at both edges, uniform along its length (the outer few
-    // percent fade only so no hard cut sits where the quad stops).
-    // A stretched CUBE shows a hard box edge from every angle - this
-    // is the whole difference between the reference footage's beam
-    // and a cube painted green.
-    private static Texture2D bfg10kBeamTex;
+    // The glow strip, BOILED: four frames of the same soft
+    // silhouette with streaky noise rolled one lattice cell per
+    // cycle, so the energy visibly races from muzzle to target
+    // while the baked shape (cross-section, end fades) never
+    // moves. Swapped frame by frame in the beam loops - the
+    // sprite shaders ignore texture offsets, so the animation
+    // lives in the frames themselves. This is the difference
+    // between a smooth gradient (the AI look) and turbulent
+    // energy: real beams never sit still.
+    private static Texture2D[] bfg10kStripFrames;
 
-    private static Texture2D Bfg10kBeamTexture()
+    private static Texture2D[] Bfg10kStripFrames()
     {
-        if (bfg10kBeamTex != null)
-            return bfg10kBeamTex;
+        if (bfg10kStripFrames == null)
+            bfg10kStripFrames = Bfg10kBuildFrames(true);
 
-        const int size = 128;
-        bfg10kBeamTex = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        bfg10kBeamTex.wrapMode = TextureWrapMode.Clamp;
+        return bfg10kStripFrames;
+    }
 
-        for (int y = 0; y < size; y++)
+    // The round glow boiled the same way - noise drifting up
+    // through the halo and the floor pool instead of a dead
+    // radial gradient.
+    private static Texture2D[] bfg10kGlowFrames;
+
+    private static Texture2D[] Bfg10kGlowFrames()
+    {
+        if (bfg10kGlowFrames == null)
+            bfg10kGlowFrames = Bfg10kBuildFrames(false);
+
+        return bfg10kGlowFrames;
+    }
+
+    // One step of the boil: cycle the material through the frames
+    // at fifteen steps a second - independent of the display
+    // rate, so a 90 Hz headset and a 60 Hz window flow the same.
+    private static void Bfg10kBoil(Material mat, Texture2D[] frames)
+    {
+        if (mat == null || frames == null || frames.Length == 0)
+            return;
+
+        mat.mainTexture = frames[(int)(Time.time * 15f) % frames.Length];
+    }
+
+    // strip = beam/feed cross-section with end fades baked in;
+    // round = radial body for the halo and the pool. Noise rolls
+    // UP the texture by one lattice cell per four-frame cycle -
+    // seamless because the lattice wraps - and the floor of the
+    // noise (0.45) keeps the glow from ever breaking apart.
+    private static Texture2D[] Bfg10kBuildFrames(bool strip)
+    {
+        const int size   = 128;
+        const int frames = 4;
+
+        Texture2D[] built  = new Texture2D[frames];
+        Color[]     pixels = new Color[size * size];
+
+        float[,] latA = Bfg10kLattice(8);
+        float[,] latB = Bfg10kLattice(24);
+
+        for (int f = 0; f < frames; f++)
         {
-            float v   = y / (size - 1f);
-            float end = Mathf.Clamp01(Mathf.Min(v, 1f - v) / 0.05f);
-            float av  = end * end * (3f - 2f * end);
+            Texture2D tex = new(size, size, TextureFormat.RGBA32, false);
+            tex.wrapMode = TextureWrapMode.Clamp;
 
-            for (int x = 0; x < size; x++)
+            float shift = (float)f / frames;
+
+            for (int y = 0; y < size; y++)
             {
-                float u  = x / (size - 1f);
-                float d  = Mathf.Abs(u - 0.5f) * 2f;
-                float f  = Mathf.Clamp01((d - 0.45f) / 0.55f);
-                float au = 1f - f * f * (3f - 2f * f);
+                float v  = y / (size - 1f);
+                float av = 1f;
 
-                bfg10kBeamTex.SetPixel(x, y, new Color(1f, 1f, 1f, au * av));
+                if (strip)
+                {
+                    float end = Mathf.Clamp01(Mathf.Min(v, 1f - v) / 0.05f);
+                    av = end * end * (3f - 2f * end);
+                }
+
+                for (int x = 0; x < size; x++)
+                {
+                    float u  = x / (size - 1f);
+                    float au;
+
+                    if (strip)
+                    {
+                        float d = Mathf.Abs(u - 0.5f) * 2f;
+                        float q = Mathf.Clamp01((d - 0.45f) / 0.55f);
+                        au = 1f - q * q * (3f - 2f * q);
+                    }
+                    else
+                    {
+                        float d = Mathf.Sqrt((u - 0.5f) * (u - 0.5f)
+                                           + (v - 0.5f) * (v - 0.5f)) * 2f;
+                        float q = Mathf.Clamp01((d - 0.4f) / 0.6f);
+                        au = 1f - q * q * (3f - 2f * q);
+                    }
+
+                    // Streaks stretched along the flow (coarse
+                    // octave), fine turbulence under it. The minus
+                    // sign sends the pattern toward the TARGET.
+                    float n = Bfg10kNoiseAt(latA, 8,
+                                    u * (strip ? 2f : 5f),
+                                    v * (strip ? 10f : 5f) - shift) * 0.65f
+                            + Bfg10kNoiseAt(latB, 24,
+                                    u * (strip ? 6f : 14f),
+                                    v * (strip ? 24f : 14f) - shift * 2f) * 0.35f;
+
+                    pixels[y * size + x] =
+                            new Color(1f, 1f, 1f, au * av * Mathf.Lerp(0.45f, 1f, n));
+                }
             }
+
+            tex.SetPixels(pixels);
+            tex.Apply();
+
+            built[f] = tex;
         }
 
-        bfg10kBeamTex.Apply();
+        return built;
+    }
 
-        return bfg10kBeamTex;
+    // A wrapped lattice of random values: the noise reads it with
+    // modulo indices, so every frame can sample at a shifted
+    // offset and loop back to the first without a seam.
+    private static float[,] Bfg10kLattice(int n)
+    {
+        float[,] grid = new float[n, n];
+
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+                grid[x, y] = UnityEngine.Random.value;
+
+        return grid;
+    }
+
+    // Bilinear value noise with smoothsteped edges, sampled off a
+    // wrapped lattice - cheap, tileable, and enough structure to
+    // read as turbulence rather than static.
+    private static float Bfg10kNoiseAt(float[,] grid, int n, float x, float y)
+    {
+        float fx = x - Mathf.Floor(x);
+        float fy = y - Mathf.Floor(y);
+        int   x0 = ((Mathf.FloorToInt(x) % n) + n) % n;
+        int   y0 = ((Mathf.FloorToInt(y) % n) + n) % n;
+        int   x1 = (x0 + 1) % n;
+        int   y1 = (y0 + 1) % n;
+
+        float sx = fx * fx * (3f - 2f * fx);
+        float sy = fy * fy * (3f - 2f * fy);
+
+        return Mathf.Lerp(
+                Mathf.Lerp(grid[x0, y0], grid[x1, y0], sx),
+                Mathf.Lerp(grid[x0, y1], grid[x1, y1], sx), sy);
     }
 
     // Round version of the strip: solid to just past the middle,
@@ -13144,11 +13259,11 @@ public abstract class ConsoleAssetPages
 
         if (haloRenderer != null)
         {
-            Material haloMat = FinaleTransparentMaterial(new Color(0.55f, 1f, 0.6f, 0.6f));
+            Material haloMat = FinaleTransparentMaterial(new Color(0.45f, 1f, 0.55f, 0.6f));
 
             if (haloMat != null)
             {
-                haloMat.mainTexture = Bfg10kGlowTexture();
+                haloMat.mainTexture = Bfg10kGlowFrames()[0];
                 SetFxMaterial(haloRenderer, haloMat);
 
                 bfg10kOrbHalo    = halo;
@@ -13271,10 +13386,12 @@ public abstract class ConsoleAssetPages
                 discMat = FinaleTransparentMaterial(new Color(0.45f, 1f, 0.5f, 0.2f));
 
                 // Soft-edged pool: the flat cylinder disc had a hard
-                // circle burned into the floor. The round glow
-                // texture fades it out at the rim instead.
+                // circle burned into the floor. The boiled round
+                // glow fades it out at the rim AND keeps the light
+                // under the cannon churning instead of sitting
+                // there as a dead gradient.
                 if (discMat != null)
-                    discMat.mainTexture = Bfg10kGlowTexture();
+                    discMat.mainTexture = Bfg10kGlowFrames()[0];
 
                 if (discMat != null)
                     SetFxMaterial(discRenderer, discMat);
@@ -13324,7 +13441,7 @@ public abstract class ConsoleAssetPages
 
         if (feedMat != null)
         {
-            feedMat.mainTexture = Bfg10kBeamTexture();
+            feedMat.mainTexture = Bfg10kStripFrames()[0];
             Bfg10kMakeGlow(feed, feedMat, 0.7f, 1f);
         }
         else
@@ -13411,13 +13528,17 @@ public abstract class ConsoleAssetPages
             {
                 float haloRadius = bfg10kOrbHalo.transform.lossyScale.x * 0.5f;
 
-                // Camera fade like everything else here: standing
-                // inside the glow dims it instead of washing the
-                // view green.
+                // The boil: turbulence drifting up through the
+                // halo - a dead radial gradient is the AI tell,
+                // churning plasma is the game look. Camera fade
+                // like everything else here: standing inside the
+                // glow dims it instead of washing the view green.
+                Bfg10kBoil(bfg10kOrbHaloMat, Bfg10kGlowFrames());
+
                 Bfg10kFadeSheath(bfg10kOrbHaloMat,
                         bfg10kOrbHalo.transform.position,
                         bfg10kOrbHalo.transform.position,
-                        haloRadius, Mathf.Lerp(0.35f, 0.8f, k));
+                        haloRadius, Mathf.Lerp(0.5f, 0.95f, k));
             }
         }
 
@@ -13474,10 +13595,13 @@ public abstract class ConsoleAssetPages
             {
                 float breath = 0.85f + 0.15f * Mathf.Sin(Time.time * 3.4f);
 
+                // Boiling under the cannon, not a painted circle.
+                Bfg10kBoil(bfg10kDiscMat, Bfg10kGlowFrames());
+
                 Bfg10kFadeSheath(bfg10kDiscMat,
                         bfg10kDisc.transform.position, bfg10kDisc.transform.position,
                         1.5f * Bfg10kScale,
-                        Mathf.Lerp(0.10f, 0.38f, k) * breath);
+                        Mathf.Lerp(0.14f, 0.52f, k) * breath);
             }
         }
 
@@ -13503,16 +13627,19 @@ public abstract class ConsoleAssetPages
             {
                 // Eye measured along the line itself: stand under
                 // the spine and it dims, watch it from across the
-                // room and it burns.
+                // room and it burns. The boil races the current
+                // toward the muzzle while it climbs.
                 Transform ft  = bfg10kFeed.transform;
                 Vector3   mid = ft.position;
                 Vector3   dir = ft.forward;
+
+                Bfg10kBoil(bfg10kFeedMat, Bfg10kStripFrames());
 
                 Bfg10kFadeSheath(bfg10kFeedMat,
                         mid - dir * len * 0.5f * Bfg10kScale,
                         mid + dir * len * 0.5f * Bfg10kScale,
                         width * Bfg10kScale,
-                        Mathf.Lerp(0.18f, 0.6f, k));
+                        Mathf.Lerp(0.25f, 0.75f, k));
             }
         }
     }
@@ -14302,11 +14429,11 @@ public abstract class ConsoleAssetPages
         // Low alpha on purpose: at 0.5 a beam crossing the view
         // washed the sky green. The fade below finishes the job
         // up close.
-        Material sheathMat = FinaleTransparentMaterial(new Color(0.45f, 1f, 0.5f, 0.4f));
+        Material sheathMat = FinaleTransparentMaterial(new Color(0.4f, 1f, 0.48f, 0.4f));
 
         if (sheathMat != null)
         {
-            sheathMat.mainTexture = Bfg10kBeamTexture();
+            sheathMat.mainTexture = Bfg10kStripFrames()[0];
             Bfg10kMakeGlow(glow, sheathMat, Bfg10kBeamGlow, Bfg10kBeamGlow);
         }
         else
@@ -14363,8 +14490,14 @@ public abstract class ConsoleAssetPages
             {
                 // ONE steady line - same reasoning as the shot: the
                 // 30 Hz width jitter that ran here chopped the
-                // lock-on into dashes. Slow breath only.
-                float crackle = 1f + 0.05f * Mathf.Sin(Time.time * 2.1f);
+                // lock-on into dashes. Slow ORGANIC breath only -
+                // Perlin, so the width wanders instead of ticking.
+                float crackle = 1f + 0.10f *
+                        (Mathf.PerlinNoise(Time.time * 4.5f, 11.3f) - 0.5f);
+
+                // The boil: noise racing down the line frame by
+                // frame - the energy never sits still.
+                Bfg10kBoil(sheathMat, Bfg10kStripFrames());
 
                 beam.transform.position = from + span * 0.5f;
                 beam.transform.rotation = Quaternion.LookRotation(span / length);
@@ -14377,7 +14510,7 @@ public abstract class ConsoleAssetPages
                 // Never solid green from in here: the sheath fades
                 // out as the eye approaches the line.
                 Bfg10kFadeSheath(sheathMat, from, target.position,
-                        Bfg10kBeamGlow * crackle, 0.45f);
+                        Bfg10kBeamGlow * crackle, 0.55f);
 
                 if (surge != null)
                 {
@@ -14433,11 +14566,11 @@ public abstract class ConsoleAssetPages
         // Low alpha on purpose: at 0.5 a beam crossing the view
         // washed the sky green. The fade below finishes the job
         // up close.
-        Material sheathMat = FinaleTransparentMaterial(new Color(0.4f, 1f, 0.45f, 0.3f));
+        Material sheathMat = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.42f, 0.3f));
 
         if (sheathMat != null)
         {
-            sheathMat.mainTexture = Bfg10kBeamTexture();
+            sheathMat.mainTexture = Bfg10kStripFrames()[0];
             Bfg10kMakeGlow(glow, sheathMat, Bfg10kShotGlow, Bfg10kShotGlow);
         }
         else
@@ -14696,14 +14829,14 @@ public abstract class ConsoleAssetPages
             }
         }
 
-        // Crackling flecks riding the line: three short bright bites
+        // Crackling flecks riding the line: six short bright bites
         // that jump to fresh spots along the beam several times a
         // second, so the beam reads as ARCS running its length
         // rather than a painted bar - the detail that separates a
         // glow tube from a live beam. Children of the beam, so one
         // destroy takes the lot.
-        GameObject[] flecks   = new GameObject[3];
-        Material[]   fleckMat = new Material[3];
+        GameObject[] flecks   = new GameObject[6];
+        Material[]   fleckMat = new Material[6];
 
         for (int i = 0; i < flecks.Length; i++)
         {
@@ -14787,9 +14920,15 @@ public abstract class ConsoleAssetPages
                 // ONE steady line. The old 26 Hz width jitter made
                 // the beam shimmer apart into dashes, so it read as
                 // a shot, then another shot, instead of a single
-                // long beam. A slow 5 % breath keeps it alive
-                // without ever breaking the line.
-                float crackle = 1f + 0.05f * Mathf.Sin(Time.time * 1.6f);
+                // long beam. Slow ORGANIC breath only - Perlin, so
+                // the width wanders like live current instead of
+                // ticking on a sine.
+                float crackle = 1f + 0.10f *
+                        (Mathf.PerlinNoise(Time.time * 4.5f, 7.7f) - 0.5f);
+
+                // The boil: noise racing from muzzle to wall frame
+                // by frame - the energy never sits still.
+                Bfg10kBoil(sheathMat, Bfg10kStripFrames());
 
                 beam.transform.position = from + span * 0.5f;
                 beam.transform.rotation = Quaternion.LookRotation(span / length);
@@ -14802,7 +14941,7 @@ public abstract class ConsoleAssetPages
                 // Never solid green from in here: the sheath fades
                 // out as the eye approaches the line.
                 Bfg10kFadeSheath(sheathMat, from, to,
-                        Bfg10kShotGlow * crackle, 0.35f);
+                        Bfg10kShotGlow * crackle, 0.45f);
 
                 if (surge != null)
                 {
@@ -14914,7 +15053,7 @@ public abstract class ConsoleAssetPages
                 // wherever the line points.
                 if (flecks[0] != null && Time.time >= fleckNext)
                 {
-                    fleckNext = Time.time + 0.14f;
+                    fleckNext = Time.time + 0.1f;
 
                     for (int i = 0; i < flecks.Length; i++)
                     {
@@ -14925,7 +15064,16 @@ public abstract class ConsoleAssetPages
                         float bite = Mathf.Min(length * UnityEngine.Random.Range(0.03f, 0.08f),
                                                Bfg10kShotCore * 6f);
 
-                        flecks[i].transform.localPosition = Vector3.forward * at;
+                        // Off the axis as well as along it: arcs
+                        // that dance around the tube's edge read as
+                        // branching lightning, not dashes painted
+                        // down the middle of a bar.
+                        float side = Bfg10kShotGlow * crackle * 0.3f;
+
+                        flecks[i].transform.localPosition = new Vector3(
+                                UnityEngine.Random.Range(-side, side),
+                                UnityEngine.Random.Range(-side, side),
+                                at);
                         flecks[i].transform.localScale =
                                 new Vector3(Bfg10kShotCore * 0.8f, Bfg10kShotCore * 0.8f, bite);
 
