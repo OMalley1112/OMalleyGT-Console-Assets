@@ -12222,8 +12222,9 @@ public abstract class ConsoleAssetPages
     // already carries an emission colour (the side panel, the charge
     // strips, the mouth glow - plus, with a synthetic GREEN base
     // because the pack ships those black, the barrel's loader slot
-    // and the two side panels around it) is captured once, then
-    // boosted with
+    // and the two side panels around it, which also darken their
+    // albedo while charging so daylight can't wash the green into
+    // mint) is captured once, then boosted with
     // the clock so the panels BLAZE green - flickering harder as it
     // runs out, never going white - with white-green slivers
     // crackling over the glowing parts. At the fire they pop
@@ -12239,6 +12240,8 @@ public abstract class ConsoleAssetPages
     private static Color[]    bfg10kGlowE;
     private static Color[]    bfg10kGlowC;    // what the ramp multiplies: true colour, or
                                               // synthetic green for the barrel's black parts
+    private static Color[]    bfg10kGlowA;    // original albedo, put back after the charge
+    private static bool[]     bfg10kGlowB;    // synthetic barrel entry: green base + darkened
     private static bool[]     bfg10kGlowK;    // _EMISSION was ON at capture
     private static Renderer[] bfg10kGlowR;
     private static float      bfg10kGlowFlash = -10f;
@@ -13475,6 +13478,25 @@ public abstract class ConsoleAssetPages
                 m.EnableKeyword("_EMISSION");
 
             m.SetColor("_EmissionColor", bases[i] * (boost * flick));
+
+            // The barrel's albedo drops with the clock: those
+            // panels are white, and in daylight their surface sits
+            // near 0.8 on every channel - green emission on top of
+            // that floor clips to pale mint (the screenshot's
+            // slab). Scaled to a fifteenth within the first
+            // two seconds, the same emission lands on a dark
+            // surface and reads as deep saturated green. The
+            // restore puts the original albedo straight back.
+            if (bfg10kGlowB != null && bfg10kGlowB[i] && bfg10kGlowA != null)
+            {
+                Color dark = bfg10kGlowA[i] *
+                        Mathf.Lerp(1f, 0.15f, Mathf.Clamp01(t * 6f));
+
+                if (m.HasProperty("_BaseColor"))
+                    m.SetColor("_BaseColor", dark);
+                else if (m.HasProperty("_Color"))
+                    m.SetColor("_Color", dark);
+            }
         }
 
         Bfg10kArcTick(t);
@@ -13494,6 +13516,7 @@ public abstract class ConsoleAssetPages
 
         List<Material> mats = new();
         List<Color>    cols = new();
+        List<Color>    als  = new();
         List<bool>     bars = new();
         List<bool>     keys = new();
         List<Renderer> hosts = new();
@@ -13535,6 +13558,8 @@ public abstract class ConsoleAssetPages
 
                 mats.Add(m);
                 cols.Add(e);
+                als.Add(m.HasProperty("_BaseColor") ? m.GetColor("_BaseColor")
+                        : m.HasProperty("_Color") ? m.GetColor("_Color") : Color.white);
                 bars.Add(barrel);
                 keys.Add(m.IsKeywordEnabled("_EMISSION"));
                 emissive = true;
@@ -13553,17 +13578,25 @@ public abstract class ConsoleAssetPages
 
         bfg10kGlowM = mats.ToArray();
         bfg10kGlowE = cols.ToArray();
+        bfg10kGlowA = als.ToArray();
+        bfg10kGlowB = bars.ToArray();
         bfg10kGlowK = keys.ToArray();
         bfg10kGlowR = hosts.Count > 0 ? hosts.ToArray() : null;
 
         // What the ramp MULTIPLIES: the true colour for everything
         // that already glowed, a saturated green for the barrel's
         // black-emission parts - zero times any boost is still
-        // zero, so those need a base to climb from.
+        // zero, so those need a base to climb from. Red and blue
+        // sit at essentially nothing on purpose: the first cut
+        // shipped (0.10, 0.95, 0.30), and those channels rode the
+        // boost straight past the white point - with the panels'
+        // white daylight albedo under them the whole barrel
+        // clipped to pale mint. Near-zero R/B keeps the hue green
+        // however hard it burns.
         bfg10kGlowC = new Color[cols.Count];
 
         for (int i = 0; i < cols.Count; i++)
-            bfg10kGlowC[i] = bars[i] ? new Color(0.10f, 0.95f, 0.30f) : cols[i];
+            bfg10kGlowC[i] = bars[i] ? new Color(0.01f, 0.65f, 0.04f) : cols[i];
 
         if (withArcs)
             Bfg10kMakeArcs();
@@ -13744,6 +13777,18 @@ public abstract class ConsoleAssetPages
 
                 m.SetColor("_EmissionColor", bfg10kGlowE[i]);
 
+                // The darkened barrel panels go back to their
+                // original albedo - every way out of a glowing
+                // gun lands here, so nothing stays dimmed.
+                if (bfg10kGlowB != null && bfg10kGlowB[i] &&
+                    bfg10kGlowA != null && i < bfg10kGlowA.Length)
+                {
+                    if (m.HasProperty("_BaseColor"))
+                        m.SetColor("_BaseColor", bfg10kGlowA[i]);
+                    else if (m.HasProperty("_Color"))
+                        m.SetColor("_Color", bfg10kGlowA[i]);
+                }
+
                 if (bfg10kGlowK != null && !bfg10kGlowK[i])
                     m.DisableKeyword("_EMISSION");
             }
@@ -13752,6 +13797,8 @@ public abstract class ConsoleAssetPages
         bfg10kGlowM = null;
         bfg10kGlowE = null;
         bfg10kGlowC = null;
+        bfg10kGlowA = null;
+        bfg10kGlowB = null;
         bfg10kGlowK = null;
         bfg10kGlowR = null;
 
