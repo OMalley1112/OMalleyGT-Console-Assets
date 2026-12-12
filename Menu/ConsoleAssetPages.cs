@@ -12217,6 +12217,33 @@ public abstract class ConsoleAssetPages
     private static Material     bfg10kLockMat;
     private static bool         bfg10kLockZTest;
 
+    // The gun's own light show, exactly what the reference footage's
+    // charge does to its barrel: every material on the spawn that
+    // already carries an emission colour (the side panel, the charge
+    // strips, the mouth glow) is captured once, then boosted with
+    // the clock so the panels BLAZE green - whitening and flickering
+    // like an arc over the last third - with white-green slivers
+    // crackling over the glowing parts. At the fire they pop
+    // white-green and decay back to the baked glow inside half a
+    // second; a cancelled charge restores immediately. Materials are
+    // written through sharedMaterial (no instancing, nothing to
+    // leak) and put back exactly as they were, keyword included; a
+    // despawned gun reads fake-null and is skipped. GlowR is the
+    // host list for the arcs: renderers that glow, or - if the pack
+    // turned out to bake its glow into plain albedo - every renderer
+    // on the gun, so the crackle still reads.
+    private static Material[] bfg10kGlowM;
+    private static Color[]    bfg10kGlowE;
+    private static bool[]     bfg10kGlowK;    // _EMISSION was ON at capture
+    private static Renderer[] bfg10kGlowR;
+    private static float      bfg10kGlowFlash = -10f;
+
+    // The arcs themselves: three thin slivers, children of the gun
+    // so one Drop takes the lot, parked inactive between flickers.
+    private static GameObject[] bfg10kArcs;
+    private static Material[]   bfg10kArcMat;
+    private static float[]      bfg10kArcUntil;
+
     // The pose it was planted with. Computed ONCE at spawn (or the
     // first moment the bundle lands) and remembered, so the twelve
     // second resend re-sends the SAME spot - recomputing there would
@@ -12501,6 +12528,10 @@ public abstract class ConsoleAssetPages
         // here even when the gun is gone or the id was reset.
         SweepBfg10kFx();
 
+        // The fire's panel pop runs on its own clock, before any
+        // early return, so a gun removed mid-flash still settles.
+        Bfg10kFlashTick();
+
         string state = "orb=" + (bfg10kOrb != null) +
                        " charging=" + bfg10kCharging +
                        " fx=" + bfg10kFxBorn.Count +
@@ -12570,6 +12601,7 @@ public abstract class ConsoleAssetPages
 
         Bfg10kGrowOrb(t);
         Bfg10kLockHudTick(t);
+        Bfg10kChargePanels(t);
 
         // Auto-fire: no second press, ten seconds flat.
         if (t >= 1f)
@@ -13326,6 +13358,315 @@ public abstract class ConsoleAssetPages
         bfg10kLockText.color = new Color(1f, 0.16f, 0.16f, alpha);
     }
 
+    // Every frame of the charge: the emissive parts climb from
+    // their baked glow toward a full blaze, flickering harder as the
+    // clock runs out and whitening over the last third, then the
+    // arcs crackle over them. Nothing to restore here - the base
+    // colours live in bfg10kGlowE and the restore is Drop's job.
+    private static void Bfg10kChargePanels(float t)
+    {
+        if (bfg10kGlowM == null && !Bfg10kCaptureGlow(true))
+            return;
+
+        float boost = Mathf.Lerp(1f, 9f, t * t);
+        float noise = Mathf.PerlinNoise(Time.time * 26f, 5.1f);
+        float flick = 1f + t * (noise - 0.5f) * 0.9f;
+        float white = Mathf.Clamp01((t - 0.6f) / 0.4f);
+
+        for (int i = 0; i < bfg10kGlowM.Length; i++)
+        {
+            Material m = bfg10kGlowM[i];
+
+            if (m == null)
+                continue;
+
+            if (!bfg10kGlowK[i])
+                m.EnableKeyword("_EMISSION");
+
+            Color c = bfg10kGlowE[i] * (boost * flick);
+            Color hot = new Color(0.8f, 1f, 0.85f) * (boost * 0.7f);
+
+            m.SetColor("_EmissionColor", Color.Lerp(c, hot, white));
+        }
+
+        Bfg10kArcTick(t);
+    }
+
+    // One capture per charge: the emissive materials with their
+    // base colours and keyword state, the glow hosts for the arcs,
+    // and the arcs themselves. Returns false only when there is no
+    // live gun to read - the caller retries next frame.
+    private static bool Bfg10kCaptureGlow(bool withArcs)
+    {
+        if (!Alive(bfg10kAssetId))
+            return false;
+
+        Renderer[] rends = GTConsole.ConsoleAssets[bfg10kAssetId].AssetObject
+                .GetComponentsInChildren<Renderer>(true);
+
+        List<Material> mats = new();
+        List<Color>    cols = new();
+        List<bool>     keys = new();
+        List<Renderer> hosts = new();
+
+        foreach (Renderer r in rends)
+        {
+            bool emissive = false;
+
+            foreach (Material m in r.sharedMaterials)
+            {
+                if (m == null || !m.HasProperty("_EmissionColor"))
+                    continue;
+
+                Color e = m.GetColor("_EmissionColor");
+
+                // Only the parts that already glow: the panel and
+                // the strips. The dark body's black emission stays
+                // black however hard it is multiplied.
+                if (e.maxColorComponent < 0.02f)
+                    continue;
+
+                if (mats.Contains(m))
+                {
+                    emissive = true;
+                    continue;
+                }
+
+                mats.Add(m);
+                cols.Add(e);
+                keys.Add(m.IsKeywordEnabled("_EMISSION"));
+                emissive = true;
+            }
+
+            if (emissive)
+                hosts.Add(r);
+        }
+
+        // Nothing on this pack glows through emission - it bakes
+        // the glow into plain colour. The boost has nothing to
+        // boost, but the arcs still have the whole gun to crackle
+        // over, so the charge still reads as charging.
+        if (hosts.Count == 0)
+            hosts.AddRange(rends);
+
+        bfg10kGlowM = mats.ToArray();
+        bfg10kGlowE = cols.ToArray();
+        bfg10kGlowK = keys.ToArray();
+        bfg10kGlowR = hosts.Count > 0 ? hosts.ToArray() : null;
+
+        if (withArcs)
+            Bfg10kMakeArcs();
+
+        return true;
+    }
+
+    // Three slivers over the glowing parts, born once per charge
+    // and parked inactive - ArcTick wakes them a few frames at a
+    // time. Materials are ours (created here), so Drop destroys
+    // them alongside the arcs.
+    private static void Bfg10kMakeArcs()
+    {
+        if (bfg10kArcs != null || bfg10kGlowR == null || bfg10kGlowR.Length == 0 ||
+            !Alive(bfg10kAssetId))
+            return;
+
+        Transform gun = GTConsole.ConsoleAssets[bfg10kAssetId].AssetObject.transform;
+
+        bfg10kArcs     = new GameObject[3];
+        bfg10kArcMat   = new Material[3];
+        bfg10kArcUntil = new float[3];
+
+        for (int i = 0; i < bfg10kArcs.Length; i++)
+        {
+            GameObject arc = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.Destroy(arc.GetComponent<Collider>());
+            arc.name = "RIFTIX_Bfg10kArc";
+            arc.transform.SetParent(gun, false);
+
+            Renderer r     = arc.GetComponent<Renderer>();
+            Material mat   = null;
+
+            if (r != null)
+            {
+                mat = FinaleTransparentMaterial(new Color(0.85f, 1f, 0.9f, 0.95f));
+
+                if (mat != null)
+                    SetFxMaterial(r, mat);
+                else
+                {
+                    Object.Destroy(arc);
+                    arc = null;
+                }
+            }
+            else
+            {
+                Object.Destroy(arc);
+                arc = null;
+            }
+
+            bfg10kArcs[i]     = arc;
+            bfg10kArcMat[i]   = mat;
+            bfg10kArcUntil[i] = Time.time + UnityEngine.Random.Range(0f, 0.35f);
+
+            if (arc != null)
+                arc.SetActive(false);
+        }
+    }
+
+    // The crackle: each arc lives for a few frames over a random
+    // spot of a glowing host, then goes dark - coming back sooner
+    // and sooner as t runs to one, the way a charge builds its
+    // arcs just before it lets go.
+    private static void Bfg10kArcTick(float t)
+    {
+        if (bfg10kArcs == null || bfg10kGlowR == null)
+            return;
+
+        for (int i = 0; i < bfg10kArcs.Length; i++)
+        {
+            GameObject arc = bfg10kArcs[i];
+
+            if (arc == null || Time.time < bfg10kArcUntil[i])
+                continue;
+
+            arc.SetActive(false);
+
+            // Sometimes a beat of dark between sparks - more often
+            // a beat early than late.
+            if (UnityEngine.Random.Range(0f, 1f) > 0.3f + 0.6f * t)
+            {
+                bfg10kArcUntil[i] = Time.time + Mathf.Lerp(0.5f, 0.12f, t);
+                continue;
+            }
+
+            Renderer host = bfg10kGlowR[
+                    UnityEngine.Random.Range(0, bfg10kGlowR.Length)];
+
+            if (host == null)
+            {
+                bfg10kArcUntil[i] = Time.time + 0.2f;
+                continue;
+            }
+
+            Bounds b    = host.bounds;
+            float  span = b.extents.magnitude;
+            float  len  = span * UnityEngine.Random.Range(0.25f, 0.55f);
+
+            arc.transform.position = b.center +
+                    UnityEngine.Random.insideUnitSphere * span * 0.4f;
+            arc.transform.rotation = UnityEngine.Random.rotation;
+            arc.transform.localScale =
+                    new Vector3(len, len * 0.05f, len * 0.05f);
+
+            arc.SetActive(true);
+            bfg10kArcUntil[i] = Time.time +
+                    UnityEngine.Random.Range(0.04f, 0.09f);
+        }
+    }
+
+    // Back to exactly what the pack shipped: base emission colour,
+    // original keyword state, arcs and their materials destroyed.
+    // Called from Drop (cancel, fire, despawn, admin gone) and from
+    // the flash's own decay - every path out of a glowing gun.
+    private static void Bfg10kRestoreGlow()
+    {
+        if (bfg10kGlowM != null)
+        {
+            for (int i = 0; i < bfg10kGlowM.Length; i++)
+            {
+                Material m = bfg10kGlowM[i];
+
+                if (m == null)
+                    continue;
+
+                m.SetColor("_EmissionColor", bfg10kGlowE[i]);
+
+                if (bfg10kGlowK != null && !bfg10kGlowK[i])
+                    m.DisableKeyword("_EMISSION");
+            }
+        }
+
+        bfg10kGlowM = null;
+        bfg10kGlowE = null;
+        bfg10kGlowK = null;
+        bfg10kGlowR = null;
+
+        if (bfg10kArcs != null)
+        {
+            foreach (GameObject arc in bfg10kArcs)
+            {
+                if (arc != null)
+                    Object.Destroy(arc);
+            }
+        }
+
+        if (bfg10kArcMat != null)
+        {
+            foreach (Material mat in bfg10kArcMat)
+            {
+                if (mat != null)
+                    Object.Destroy(mat);
+            }
+        }
+
+        bfg10kArcs     = null;
+        bfg10kArcMat   = null;
+        bfg10kArcUntil = null;
+    }
+
+    // The fire's pop: Drop has already put the glow back to baked,
+    // so re-capture (no arcs this time - they died with the charge)
+    // and let FlashTick burn the panels white-green for a beat
+    // before settling them. This is the reference footage's
+    // side-panel flash the instant the shot leaves.
+    private static void Bfg10kFlashGlow()
+    {
+        if (bfg10kGlowM == null && !Bfg10kCaptureGlow(false))
+            return;
+
+        bfg10kGlowFlash = Time.time;
+    }
+
+    // Runs from the tick every frame whether or not a charge is
+    // live: the flash decays over nearly half a second, then the
+    // glow is restored and this goes back to sleeping. With the gun
+    // gone the materials read fake-null, the loop touches nothing,
+    // and the restore just nulls the arrays.
+    private static void Bfg10kFlashTick()
+    {
+        if (bfg10kGlowFlash < 0f || bfg10kGlowM == null)
+            return;
+
+        float age = Time.time - bfg10kGlowFlash;
+
+        if (age >= 0.45f)
+        {
+            Bfg10kRestoreGlow();
+            bfg10kGlowFlash = -10f;
+            return;
+        }
+
+        float k     = 1f - age / 0.45f;
+        float boost = 1f + 7f * k * k;
+        float noise = Mathf.PerlinNoise(Time.time * 40f, 9.4f);
+
+        for (int i = 0; i < bfg10kGlowM.Length; i++)
+        {
+            Material m = bfg10kGlowM[i];
+
+            if (m == null)
+                continue;
+
+            if (!bfg10kGlowK[i])
+                m.EnableKeyword("_EMISSION");
+
+            Color c   = bfg10kGlowE[i] * (boost * (0.85f + 0.3f * noise));
+            Color hot = new Color(0.85f, 1f, 0.9f) * (boost * 0.8f);
+
+            m.SetColor("_EmissionColor", Color.Lerp(c, hot, k));
+        }
+    }
+
     // Charge gone without firing (gun removed, admin right lost, room
     // change): the orb usually dies as a child of the gun, but the
     // STATE has to come down here too or the next A press thinks a
@@ -13376,6 +13717,12 @@ public abstract class ConsoleAssetPages
         bfg10kLockMat   = null;
         bfg10kLockZTest = false;
 
+        // The panels go back to their baked glow and the arcs die
+        // with the charge - every way out of a glowing gun lands
+        // here (cancel, fire, despawn, admin gone).
+        Bfg10kRestoreGlow();
+        bfg10kGlowFlash = -10f;
+
         bfg10kCharging    = false;
         bfg10kChargeStart = 0f;
     }
@@ -13396,6 +13743,11 @@ public abstract class ConsoleAssetPages
         }
 
         DropBfg10kCharge();
+
+        // The panels pop white-green the instant the shot leaves -
+        // the reference footage's side-panel flash - then decay to
+        // the baked glow over the next half second.
+        Bfg10kFlashGlow();
 
         Transform gun = GTConsole.ConsoleAssets[bfg10kAssetId].AssetObject.transform;
 
