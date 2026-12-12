@@ -12930,6 +12930,81 @@ public abstract class ConsoleAssetPages
         return false;
     }
 
+    // The glow strip: solid down the middle of its width, smooth to
+    // nothing at both edges, uniform along its length (the outer few
+    // percent fade only so no hard cut sits where the quad stops).
+    // A stretched CUBE shows a hard box edge from every angle - this
+    // is the whole difference between the reference footage's beam
+    // and a cube painted green.
+    private static Texture2D bfg10kBeamTex;
+
+    private static Texture2D Bfg10kBeamTexture()
+    {
+        if (bfg10kBeamTex != null)
+            return bfg10kBeamTex;
+
+        const int size = 128;
+        bfg10kBeamTex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        bfg10kBeamTex.wrapMode = TextureWrapMode.Clamp;
+
+        for (int y = 0; y < size; y++)
+        {
+            float v   = y / (size - 1f);
+            float end = Mathf.Clamp01(Mathf.Min(v, 1f - v) / 0.05f);
+            float av  = end * end * (3f - 2f * end);
+
+            for (int x = 0; x < size; x++)
+            {
+                float u  = x / (size - 1f);
+                float d  = Mathf.Abs(u - 0.5f) * 2f;
+                float f  = Mathf.Clamp01((d - 0.45f) / 0.55f);
+                float au = 1f - f * f * (3f - 2f * f);
+
+                bfg10kBeamTex.SetPixel(x, y, new Color(1f, 1f, 1f, au * av));
+            }
+        }
+
+        bfg10kBeamTex.Apply();
+
+        return bfg10kBeamTex;
+    }
+
+    // Two crossed quads carrying that strip on ONE shared material,
+    // so the camera fade drives both at once. Each quad's local Y
+    // runs down the beam (the gradient falls ACROSS the tube), and
+    // the pair is rolled a quarter turn apart so every viewing
+    // angle sees one face-on - the sprite shader draws both sides.
+    private static void Bfg10kMakeGlow(GameObject glow, Material sheathMat,
+            float width, float length)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            GameObject plane = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            Object.Destroy(plane.GetComponent<Collider>());
+            plane.transform.SetParent(glow.transform, false);
+            plane.transform.localRotation = i == 0
+                    ? Quaternion.Euler(90f, 0f, 0f)
+                    : Quaternion.AngleAxis(90f, Vector3.forward) * Quaternion.Euler(90f, 0f, 0f);
+            plane.transform.localScale = new Vector3(width, length, 1f);
+
+            Renderer renderer = plane.GetComponent<Renderer>();
+
+            if (renderer != null)
+                SetFxMaterial(renderer, sheathMat);
+        }
+    }
+
+    // Both crossed quads resize together: width across the tube,
+    // length down it.
+    private static void Bfg10kSizeGlow(Transform glow, float width, float length)
+    {
+        if (glow == null)
+            return;
+
+        foreach (Transform child in glow)
+            child.localScale = new Vector3(width, length, 1f);
+    }
+
     private static void Bfg10kFadeSheath(Material sheath, Vector3 from, Vector3 to,
             float width, float alpha)
     {
@@ -14089,24 +14164,25 @@ public abstract class ConsoleAssetPages
     {
         GameObject beam = new("RIFTIX_Bfg10kBeam");
 
-        GameObject glow = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        Object.Destroy(glow.GetComponent<Collider>());
+        // Two crossed quads on the soft strip texture, not a cube:
+        // the old stretched cube had hard box edges from every angle.
+        GameObject glow = new("glow");
         glow.transform.SetParent(beam.transform, false);
 
-        Renderer glowRenderer = glow.GetComponent<Renderer>();
-        Material  sheathMat    = null;
+        // Low alpha on purpose: at 0.5 a beam crossing the view
+        // washed the sky green. The fade below finishes the job
+        // up close.
+        Material sheathMat = FinaleTransparentMaterial(new Color(0.45f, 1f, 0.5f, 0.4f));
 
-        if (glowRenderer != null)
+        if (sheathMat != null)
         {
-            // Low alpha on purpose: at 0.5 a beam crossing the view
-            // washed the sky green. The fade below finishes the job
-            // up close.
-            sheathMat = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.4f, 0.35f));
-
-            if (sheathMat != null)
-                SetFxMaterial(glowRenderer, sheathMat);
-            else
-                Object.Destroy(glow);
+            sheathMat.mainTexture = Bfg10kBeamTexture();
+            Bfg10kMakeGlow(glow, sheathMat, Bfg10kBeamGlow, Bfg10kBeamGlow);
+        }
+        else
+        {
+            Object.Destroy(glow);
+            glow = null;
         }
 
         GameObject core = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -14117,7 +14193,7 @@ public abstract class ConsoleAssetPages
 
         if (coreRenderer != null)
         {
-            Material material = FinaleOpaqueMaterial(new Color(0.85f, 1f, 0.7f));
+            Material material = FinaleOpaqueMaterial(new Color(1f, 1f, 0.96f));
 
             if (material != null)
                 SetFxMaterial(coreRenderer, material);
@@ -14135,7 +14211,7 @@ public abstract class ConsoleAssetPages
 
         if (surgeRenderer != null)
         {
-            Material material = FinaleOpaqueMaterial(new Color(0.95f, 1f, 0.8f));
+            Material material = FinaleOpaqueMaterial(new Color(1f, 1f, 0.93f));
 
             if (material != null)
                 SetFxMaterial(surgeRenderer, material);
@@ -14165,14 +14241,13 @@ public abstract class ConsoleAssetPages
 
                 if (glow != null)
                 {
-                    glow.transform.localScale =
-                            new Vector3(Bfg10kBeamGlow * crackle, Bfg10kBeamGlow * crackle, length);
+                    Bfg10kSizeGlow(glow.transform, Bfg10kBeamGlow * crackle, length);
                 }
 
                 // Never solid green from in here: the sheath fades
                 // out as the eye approaches the line.
                 Bfg10kFadeSheath(sheathMat, from, target.position,
-                        Bfg10kBeamGlow * crackle, 0.35f);
+                        Bfg10kBeamGlow * crackle, 0.45f);
 
                 if (surge != null)
                 {
@@ -14220,24 +14295,25 @@ public abstract class ConsoleAssetPages
     {
         GameObject beam = new("RIFTIX_Bfg10kShot");
 
-        GameObject glow = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        Object.Destroy(glow.GetComponent<Collider>());
+        // Two crossed quads on the soft strip texture, not a cube:
+        // the old stretched cube had hard box edges from every angle.
+        GameObject glow = new("glow");
         glow.transform.SetParent(beam.transform, false);
 
-        Renderer glowRenderer = glow.GetComponent<Renderer>();
-        Material  sheathMat    = null;
+        // Low alpha on purpose: at 0.5 a beam crossing the view
+        // washed the sky green. The fade below finishes the job
+        // up close.
+        Material sheathMat = FinaleTransparentMaterial(new Color(0.4f, 1f, 0.45f, 0.3f));
 
-        if (glowRenderer != null)
+        if (sheathMat != null)
         {
-            // Low alpha on purpose: at 0.5 a beam crossing the view
-            // washed the sky green. The fade below finishes the job
-            // up close.
-            sheathMat = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.4f, 0.25f));
-
-            if (sheathMat != null)
-                SetFxMaterial(glowRenderer, sheathMat);
-            else
-                Object.Destroy(glow);
+            sheathMat.mainTexture = Bfg10kBeamTexture();
+            Bfg10kMakeGlow(glow, sheathMat, Bfg10kShotGlow, Bfg10kShotGlow);
+        }
+        else
+        {
+            Object.Destroy(glow);
+            glow = null;
         }
 
         GameObject core = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -14248,7 +14324,7 @@ public abstract class ConsoleAssetPages
 
         if (coreRenderer != null)
         {
-            Material material = FinaleOpaqueMaterial(new Color(0.85f, 1f, 0.7f));
+            Material material = FinaleOpaqueMaterial(new Color(1f, 1f, 0.96f));
 
             if (material != null)
                 SetFxMaterial(coreRenderer, material);
@@ -14269,11 +14345,26 @@ public abstract class ConsoleAssetPages
 
             pool       = poolGo.AddComponent<Light>();
             pool.type       = LightType.Point;
-            pool.color      = new Color(0.4f, 1f, 0.45f);
+            pool.color      = new Color(0.55f, 1f, 0.6f);
             pool.range      = 12f * Bfg10kScale;
             pool.intensity  = 6f * Bfg10kScale;
             pool.shadows    = LightShadows.None;
         }
+
+        // The beam lights the world it crosses: a point light riding
+        // the middle of the line, flickering on the same crackle
+        // rhythm, so terrain under a long shot actually glows instead
+        // of the beam being a sticker on the view. Child of the beam
+        // - it moves with the line and dies with the shot.
+        GameObject lightGo = new("RIFTIX_Bfg10kBeamLight");
+        lightGo.transform.SetParent(beam.transform, false);
+
+        Light beamLight = lightGo.AddComponent<Light>();
+        beamLight.type      = LightType.Point;
+        beamLight.color     = new Color(0.55f, 1f, 0.6f);
+        beamLight.range     = 10f * Bfg10kScale;
+        beamLight.intensity = 3f * Bfg10kScale;
+        beamLight.shadows   = LightShadows.None;
 
         // The current IN the line: a bright knot of energy running
         // the beam from mouth to impact over and over, so it reads as
@@ -14287,7 +14378,7 @@ public abstract class ConsoleAssetPages
 
         if (surgeRenderer != null)
         {
-            Material material = FinaleOpaqueMaterial(new Color(0.95f, 1f, 0.8f));
+            Material material = FinaleOpaqueMaterial(new Color(1f, 1f, 0.93f));
 
             if (material != null)
                 SetFxMaterial(surgeRenderer, material);
@@ -14352,8 +14443,13 @@ public abstract class ConsoleAssetPages
         {
             ringMat = FinaleTransparentMaterial(new Color(0.6f, 1f, 0.6f, 0.45f));
 
+            // The band texture turns the flat disc into an actual
+            // wavefront: bright ring, transparent middle.
             if (ringMat != null)
+            {
+                ringMat.mainTexture = GetShockwaveTexture();
                 SetFxMaterial(ringRenderer, ringMat);
+            }
             else
             {
                 Object.Destroy(ring);
@@ -14414,6 +14510,10 @@ public abstract class ConsoleAssetPages
             {
                 echoMat = FinaleTransparentMaterial(new Color(0.8f, 1f, 0.85f, 0.8f));
 
+                // Same wavefront band as the muzzle's blast front.
+                if (echoMat != null)
+                    echoMat.mainTexture = GetShockwaveTexture();
+
                 if (echoMat != null)
                     SetFxMaterial(echoRenderer, echoMat);
                 else
@@ -14445,6 +14545,11 @@ public abstract class ConsoleAssetPages
             if (impactRenderer != null)
             {
                 impactMat = FinaleTransparentMaterial(new Color(0.7f, 1f, 0.7f, 0.6f));
+
+                // The wall shock reads as a ring biting INTO the
+                // surface, not a painted disc.
+                if (impactMat != null)
+                    impactMat.mainTexture = GetShockwaveTexture();
 
                 if (impactMat != null)
                     SetFxMaterial(impactRenderer, impactMat);
@@ -14485,7 +14590,7 @@ public abstract class ConsoleAssetPages
                 // camera fade like every other surface here, so a
                 // fleck that lands near your face dims instead of
                 // flashing a green square at it.
-                fleckMat[i] = FinaleTransparentMaterial(new Color(0.85f, 1f, 0.75f, 0.9f));
+                fleckMat[i] = FinaleTransparentMaterial(new Color(1f, 1f, 0.9f, 0.95f));
 
                 if (fleckMat[i] != null)
                     SetFxMaterial(fleckRenderer, fleckMat[i]);
@@ -14561,14 +14666,13 @@ public abstract class ConsoleAssetPages
 
                 if (glow != null)
                 {
-                    glow.transform.localScale =
-                            new Vector3(Bfg10kShotGlow * crackle, Bfg10kShotGlow * crackle, length);
+                    Bfg10kSizeGlow(glow.transform, Bfg10kShotGlow * crackle, length);
                 }
 
                 // Never solid green from in here: the sheath fades
                 // out as the eye approaches the line.
                 Bfg10kFadeSheath(sheathMat, from, to,
-                        Bfg10kShotGlow * crackle, 0.25f);
+                        Bfg10kShotGlow * crackle, 0.35f);
 
                 if (surge != null)
                 {
@@ -14625,6 +14729,16 @@ public abstract class ConsoleAssetPages
                     // Small numbers: this is a pool on the wall, not
                     // a searchlight over the map.
                     pool.intensity = (5f + 3f * Mathf.PerlinNoise(Time.time * 26f, 3.7f)) * Bfg10kScale;
+                }
+
+                if (beamLight != null)
+                {
+                    // The light along the beam breathes with the
+                    // line itself - light and beam agree, and the
+                    // world it crosses pulses green-white while it
+                    // burns.
+                    beamLight.intensity =
+                            (2.5f + 1.5f * Mathf.PerlinNoise(Time.time * 26f, 7.4f)) * Bfg10kScale;
                 }
 
                 if (ring != null)
