@@ -2356,6 +2356,16 @@ public abstract class ConsoleAssetPages
                 if (material.HasProperty("_Surface"))
                     material.SetFloat("_Surface", 1f);
 
+                // Unity's Quad front face is -Z: a billboard aimed at
+                // the eye has its FRONT away from the camera, so with
+                // default back-face culling every quad here was
+                // culled and simply never drew (the preview proved
+                // it - half the charge and beam layers were missing
+                // in game too). Cull Off renders both faces; these
+                // are additive glows, so face order is irrelevant.
+                if (material.HasProperty("_Cull"))
+                    material.SetInt("_Cull", 0);
+
                 material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
             }
             else
@@ -2391,6 +2401,11 @@ public abstract class ConsoleAssetPages
 
         Material material = new(shader);
         material.color = color;
+
+        // Same face rule as the transparent builder: a Quad's front
+        // is -Z, so eye-facing billboards need both faces drawn.
+        if (material.HasProperty("_Cull"))
+            material.SetInt("_Cull", 0);
 
         return material;
     }
@@ -12153,7 +12168,7 @@ public abstract class ConsoleAssetPages
     private const float Bfg10kShotLife  = 3f;
     private const float Bfg10kShotRange = 600f;
     private const float Bfg10kShotGlow  = 3.40f * Bfg10kScale;
-    private const float Bfg10kShotCore  = 1.10f * Bfg10kScale;
+    private const float Bfg10kShotCore  = 0.92f * Bfg10kScale;
 
     // Nothing within this of the mouth may end the beam: the barrel
     // itself, its own FX, any collider riding alongside the muzzle.
@@ -13066,7 +13081,12 @@ public abstract class ConsoleAssetPages
         for (int f = 0; f < frames; f++)
         {
             Texture2D tex = new(size, size, TextureFormat.RGBA32, false);
-            tex.wrapMode = TextureWrapMode.Clamp;
+
+            // REPEAT, not Clamp: the strip scrolls with an offset
+            // that grows with the clock, and Clamp pins the UV to
+            // the faded edge row (alpha 0) - which is why the sheath
+            // and inner line never showed.
+            tex.wrapMode = TextureWrapMode.Repeat;
 
             float shift = (float)f / frames;
 
@@ -13127,8 +13147,9 @@ public abstract class ConsoleAssetPages
     // SOLID plasma frames: the same rolling lattice noise, but in
     // RGB at full alpha. Opaque surfaces - the beam's white core,
     // the orb's heart - carry these, so they BOIL instead of being
-    // painted flat. Grey runs 0.45..1, which is turbulence you can
-    // see without the core ever going dark.
+    // painted flat. Grey runs 0.68..1, which is turbulence you can
+    // see without the core ever going dark - and the floor high
+    // enough that the boiling never dips into dirty grey blocks.
     private static Texture2D[] bfg10kPlasmaFrames;
 
     private static Texture2D[] Bfg10kPlasmaFrames()
@@ -13165,7 +13186,7 @@ public abstract class ConsoleAssetPages
                             + Bfg10kNoiseAt(latB, 24,
                                     u * 9f, v * 21f - shift * 2f) * 0.35f;
 
-                    float g = Mathf.Lerp(0.45f, 1f, n);
+                    float g = Mathf.Lerp(0.68f, 1f, n);
 
                     pixels[y * size + x] = new Color(g, g, g, 1f);
                 }
@@ -13229,7 +13250,10 @@ public abstract class ConsoleAssetPages
 
         const int size = 128;
         bfg10kGlowTex = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        bfg10kGlowTex.wrapMode = TextureWrapMode.Clamp;
+        // Repeat: the feed line and every scrolled layer sample this
+        // with a moving offset - Clamp would freeze them on the
+        // faded rim (alpha 0) after a second of charge.
+        bfg10kGlowTex.wrapMode = TextureWrapMode.Repeat;
 
         float centre = (size - 1) * 0.5f;
 
@@ -13481,7 +13505,7 @@ public abstract class ConsoleAssetPages
         GameObject star = new("RIFTIX_Bfg10kStar");
         star.transform.SetParent(orb.transform, false);
 
-        Material starMat = FinaleTransparentMaterial(new Color(0.7f, 1f, 0.75f, 0.8f), true);
+        Material starMat = FinaleTransparentMaterial(new Color(0.7f, 1f, 0.75f, 0.6f), true);
 
         if (starMat != null)
         {
@@ -13498,8 +13522,8 @@ public abstract class ConsoleAssetPages
                 // degrees would inherit the parent's thin axis on
                 // its long one and collapse to a stub.
                 spike.transform.localScale = i == 0
-                        ? new Vector3(1f, 0.12f, 1f)
-                        : new Vector3(0.12f, 1f, 1f);
+                        ? new Vector3(1f, 0.08f, 1f)
+                        : new Vector3(0.08f, 1f, 1f);
 
                 Renderer spikeRenderer = spike.GetComponent<Renderer>();
 
@@ -13775,8 +13799,10 @@ public abstract class ConsoleAssetPages
                 // churning plasma is the game look. Camera fade
                 // like everything else here: standing inside the
                 // glow dims it instead of washing the view green.
+                // Boil only - no UV scroll: this is a radial glow,
+                // and sliding its origin drags the bright centre
+                // off the orb. The boil already animates it.
                 Bfg10kBoil(bfg10kOrbHaloMat, Bfg10kGlowFrames());
-                Bfg10kScroll(bfg10kOrbHaloMat, 1.2f);
 
                 Bfg10kFadeSheath(bfg10kOrbHaloMat,
                         bfg10kOrbHalo.transform.position,
@@ -13812,7 +13838,6 @@ public abstract class ConsoleAssetPages
             if (bfg10kOrbBloomMat != null)
             {
                 Bfg10kBoil(bfg10kOrbBloomMat, Bfg10kGlowFrames(), 1);
-                Bfg10kScroll(bfg10kOrbBloomMat, 0.8f);
 
                 Bfg10kFadeSheath(bfg10kOrbBloomMat,
                         bfg10kOrbBloom.transform.position,
@@ -13844,12 +13869,12 @@ public abstract class ConsoleAssetPages
             {
                 // Width off the THIN axis of a spike, so the fade
                 // measures the streak and not its reach.
-                float starWidth = bfg10kOrbStar.transform.lossyScale.x * 0.12f * 0.5f;
+                float starWidth = bfg10kOrbStar.transform.lossyScale.x * 0.08f * 0.5f;
 
                 Bfg10kFadeSheath(bfg10kOrbStarMat,
                         bfg10kOrbStar.transform.position,
                         bfg10kOrbStar.transform.position,
-                        starWidth, Mathf.Lerp(0.25f, 0.8f, k));
+                        starWidth, Mathf.Lerp(0.2f, 0.6f, k));
             }
         }
 
@@ -13925,8 +13950,6 @@ public abstract class ConsoleAssetPages
                 // a charge ripple, not a dome.
                 float shellRadius = bfg10kOrbPulse.transform.lossyScale.x * 0.5f;
 
-                Bfg10kScroll(bfg10kOrbPulseMat, 2.4f);
-
                 Bfg10kFadeSheath(bfg10kOrbPulseMat,
                         bfg10kOrbPulse.transform.position,
                         bfg10kOrbPulse.transform.position,
@@ -13954,7 +13977,6 @@ public abstract class ConsoleAssetPages
 
                 // Boiling under the cannon, not a painted circle.
                 Bfg10kBoil(bfg10kDiscMat, Bfg10kGlowFrames());
-                Bfg10kScroll(bfg10kDiscMat, 0.5f);
 
                 Bfg10kFadeSheath(bfg10kDiscMat,
                         bfg10kDisc.transform.position, bfg10kDisc.transform.position,
@@ -14856,21 +14878,29 @@ public abstract class ConsoleAssetPages
         // offsets snap into a fresh arrangement nine times a
         // second, so the core crawls like live arc instead of
         // standing there as one perfectly straight bar.
-        GameObject[] knots = new GameObject[5];
+        GameObject[] knots   = new GameObject[5];
+        Material[]   knotMat = new Material[5];
 
         for (int i = 0; i < knots.Length; i++)
         {
-            GameObject knot = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            // Soft glow billboard, not a cube: solid white boxes
+            // riding the rod were the most artificial thing on the
+            // beam. A radial glow reads as a bulge of light.
+            GameObject knot = GameObject.CreatePrimitive(PrimitiveType.Quad);
             Object.Destroy(knot.GetComponent<Collider>());
             knot.name = "RIFTIX_Bfg10kKnot";
             knot.transform.SetParent(beam.transform, false);
 
             Renderer knotRenderer = knot.GetComponent<Renderer>();
-            Material  knotMat     = knotRenderer != null
-                    ? FinaleOpaqueMaterial(new Color(1f, 1f, 1f)) : null;
 
-            if (knotMat != null)
-                SetFxMaterial(knotRenderer, knotMat);
+            knotMat[i] = knotRenderer != null
+                    ? FinaleTransparentMaterial(new Color(0.92f, 1f, 0.94f, 0.8f), true) : null;
+
+            if (knotMat[i] != null)
+            {
+                knotMat[i].mainTexture = Bfg10kGlowTexture();
+                SetFxMaterial(knotRenderer, knotMat[i]);
+            }
             else
             {
                 Object.Destroy(knot);
@@ -14884,7 +14914,7 @@ public abstract class ConsoleAssetPages
         // the beam from mouth to target over and over, so it reads
         // as power flowing rather than a painted bar. A child of the
         // beam, so it dies with it.
-        GameObject surge = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        GameObject surge = GameObject.CreatePrimitive(PrimitiveType.Quad);
         Object.Destroy(surge.GetComponent<Collider>());
         surge.transform.SetParent(beam.transform, false);
 
@@ -14892,10 +14922,13 @@ public abstract class ConsoleAssetPages
 
         if (surgeRenderer != null)
         {
-            Material material = FinaleOpaqueMaterial(new Color(1f, 1f, 0.93f));
+            Material material = FinaleTransparentMaterial(new Color(1f, 1f, 0.95f, 0.85f), true);
 
             if (material != null)
+            {
+                material.mainTexture = Bfg10kGlowTexture();
                 SetFxMaterial(surgeRenderer, material);
+            }
             else
                 Object.Destroy(surge);
         }
@@ -14924,6 +14957,11 @@ public abstract class ConsoleAssetPages
                 // reads as a texture pasted on the scene.
                 float flick = 0.82f + 0.18f *
                         Mathf.PerlinNoise(Time.time * 16f, 3.3f);
+
+                // The eye, resolved ONCE per frame for every
+                // billboard below - Camera.main is not free and the
+                // knots, the surge and the flecks all need it.
+                bool hasEye = Bfg10kEye(out Vector3 fxEye);
 
                 // The boil: noise racing down the line frame by
                 // frame - the energy never sits still.
@@ -14957,7 +14995,7 @@ public abstract class ConsoleAssetPages
                     Bfg10kBoil(innerMat, Bfg10kStripFrames(), 2);
                     Bfg10kScroll(innerMat, 1.7f);
                     Bfg10kFadeSheath(innerMat, from, target.position,
-                            Bfg10kBeamGlow * 0.6f * crackle, 0.6f * flick);
+                            Bfg10kBeamGlow * 0.6f * crackle, 0.68f * flick);
                 }
 
                 // The core writhes: fresh offsets every ninth of a
@@ -14965,24 +15003,37 @@ public abstract class ConsoleAssetPages
                 if (knots != null)
                 {
                     float snap = Mathf.Floor(Time.time * 9f);
-                    float bay  = length / knots.Length;
 
                     for (int i = 0; i < knots.Length; i++)
                     {
                         if (knots[i] == null)
                             continue;
 
-                        float ox   = Mathf.PerlinNoise(snap * 1.7f, i * 13.1f) - 0.5f;
-                        float oy   = Mathf.PerlinNoise(snap * 1.7f + 50f, i * 13.1f) - 0.5f;
-                        float bite = bay * Mathf.Lerp(0.8f, 1.4f,
-                                Mathf.PerlinNoise(snap * 1.7f + 90f, i * 13.1f));
-                        float side = Bfg10kBeamGlow * crackle * 0.4f;
+                        float ox = Mathf.PerlinNoise(snap * 1.7f, i * 13.1f) - 0.5f;
+                        float oy = Mathf.PerlinNoise(snap * 1.7f + 50f, i * 13.1f) - 0.5f;
+                        float side = Bfg10kBeamGlow * crackle * 0.16f;
 
                         knots[i].transform.localPosition = new Vector3(
                                 ox * side, oy * side,
                                 length * ((i + 0.5f) / knots.Length));
-                        knots[i].transform.localScale = new Vector3(
-                                Bfg10kBeamCore * 0.55f, Bfg10kBeamCore * 0.55f, bite);
+                        knots[i].transform.localScale =
+                                Vector3.one * (Bfg10kBeamCore * 1.7f);
+
+                        if (hasEye)
+                        {
+                            Vector3 toEye = fxEye - knots[i].transform.position;
+
+                            if (toEye.sqrMagnitude > 0.0001f)
+                                knots[i].transform.rotation =
+                                        Quaternion.LookRotation(toEye.normalized);
+                        }
+
+                        if (knotMat != null && knotMat[i] != null)
+                        {
+                            Bfg10kFadeSheath(knotMat[i], from, target.position,
+                                    Bfg10kBeamGlow * 0.5f,
+                                    0.62f + 0.3f * Mathf.PerlinNoise(snap * 3.1f, i * 5.9f));
+                        }
                     }
                 }
 
@@ -14993,14 +15044,17 @@ public abstract class ConsoleAssetPages
                     float run = Mathf.Repeat((Time.time - born) * 2f, 1f);
 
                     surge.transform.localPosition = Vector3.forward * (length * (run - 0.5f));
-
-                    // Same knot rule as the shot: fixed width, short
-                    // cap - current inside the one line, never a
-                    // second beam riding alongside it.
-                    float knot = Bfg10kBeamCore * 1.45f;
                     surge.transform.localScale =
-                            new Vector3(knot, knot,
-                                    Mathf.Min(length * 0.06f, 5f * Bfg10kScale));
+                            Vector3.one * (Bfg10kBeamCore * 2.4f);
+
+                    if (hasEye)
+                    {
+                        Vector3 toEye = fxEye - surge.transform.position;
+
+                        if (toEye.sqrMagnitude > 0.0001f)
+                            surge.transform.rotation =
+                                    Quaternion.LookRotation(toEye.normalized);
+                    }
                 }
 
                 if (core != null)
@@ -15104,21 +15158,29 @@ public abstract class ConsoleAssetPages
         // offsets snap into a fresh arrangement nine times a
         // second, so the core crawls like live arc instead of
         // standing there as one perfectly straight bar.
-        GameObject[] knots = new GameObject[7];
+        GameObject[] knots   = new GameObject[7];
+        Material[]   knotMat = new Material[7];
 
         for (int i = 0; i < knots.Length; i++)
         {
-            GameObject knot = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            // Soft glow billboard, not a cube: solid white boxes
+            // riding the rod were the most artificial thing on the
+            // beam. A radial glow reads as a bulge of light.
+            GameObject knot = GameObject.CreatePrimitive(PrimitiveType.Quad);
             Object.Destroy(knot.GetComponent<Collider>());
             knot.name = "RIFTIX_Bfg10kKnot";
             knot.transform.SetParent(beam.transform, false);
 
             Renderer knotRenderer = knot.GetComponent<Renderer>();
-            Material  knotMat     = knotRenderer != null
-                    ? FinaleOpaqueMaterial(new Color(1f, 1f, 1f)) : null;
 
-            if (knotMat != null)
-                SetFxMaterial(knotRenderer, knotMat);
+            knotMat[i] = knotRenderer != null
+                    ? FinaleTransparentMaterial(new Color(0.92f, 1f, 0.94f, 0.8f), true) : null;
+
+            if (knotMat[i] != null)
+            {
+                knotMat[i].mainTexture = Bfg10kGlowTexture();
+                SetFxMaterial(knotRenderer, knotMat[i]);
+            }
             else
             {
                 Object.Destroy(knot);
@@ -15168,7 +15230,7 @@ public abstract class ConsoleAssetPages
         // the beam from mouth to impact over and over, so it reads as
         // power flowing rather than a painted bar. A child of the
         // beam, so it dies with it.
-        GameObject surge = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        GameObject surge = GameObject.CreatePrimitive(PrimitiveType.Quad);
         Object.Destroy(surge.GetComponent<Collider>());
         surge.transform.SetParent(beam.transform, false);
 
@@ -15176,10 +15238,13 @@ public abstract class ConsoleAssetPages
 
         if (surgeRenderer != null)
         {
-            Material material = FinaleOpaqueMaterial(new Color(1f, 1f, 0.93f));
+            Material material = FinaleTransparentMaterial(new Color(1f, 1f, 0.95f, 0.85f), true);
 
             if (material != null)
+            {
+                material.mainTexture = Bfg10kGlowTexture();
                 SetFxMaterial(surgeRenderer, material);
+            }
             else
                 Object.Destroy(surge);
         }
@@ -15402,7 +15467,7 @@ public abstract class ConsoleAssetPages
 
         for (int i = 0; i < flecks.Length; i++)
         {
-            GameObject fleck = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            GameObject fleck = GameObject.CreatePrimitive(PrimitiveType.Quad);
             Object.Destroy(fleck.GetComponent<Collider>());
             fleck.name = "RIFTIX_Bfg10kFleck";
             fleck.transform.SetParent(beam.transform, false);
@@ -15414,11 +15479,16 @@ public abstract class ConsoleAssetPages
                 // TRANSPARENT, not opaque: these run through the
                 // camera fade like every other surface here, so a
                 // fleck that lands near your face dims instead of
-                // flashing a green square at it.
+                // flashing a green square at it. Glow texture on
+                // top: a hard-edged square was the AI tell - these
+                // are arcs of light, so they get soft edges.
                 fleckMat[i] = FinaleTransparentMaterial(new Color(1f, 1f, 0.9f, 0.95f), true);
 
                 if (fleckMat[i] != null)
+                {
+                    fleckMat[i].mainTexture = Bfg10kGlowTexture();
                     SetFxMaterial(fleckRenderer, fleckMat[i]);
+                }
             }
 
             if (fleckMat[i] == null)
@@ -15497,6 +15567,11 @@ public abstract class ConsoleAssetPages
                 float flick = 0.82f + 0.18f *
                         Mathf.PerlinNoise(Time.time * 16f, 3.3f);
 
+                // The eye, resolved ONCE per frame for every
+                // billboard below - Camera.main is not free and the
+                // knots, the surge and the flecks all need it.
+                bool hasEye = Bfg10kEye(out Vector3 fxEye);
+
                 // The boil: noise racing from muzzle to wall frame
                 // by frame - the energy never sits still.
                 Bfg10kBoil(sheathMat, Bfg10kStripFrames());
@@ -15513,7 +15588,7 @@ public abstract class ConsoleAssetPages
                 // Never solid green from in here: the sheath fades
                 // out as the eye approaches the line.
                 Bfg10kFadeSheath(sheathMat, from, to,
-                        Bfg10kShotGlow * crackle, 0.45f * flick);
+                        Bfg10kShotGlow * crackle, 0.55f * flick);
 
                 // The hot inner line rides inside the wide glow -
                 // narrower, brighter, boiling a quarter-phase
@@ -15529,7 +15604,7 @@ public abstract class ConsoleAssetPages
                     Bfg10kBoil(innerMat, Bfg10kStripFrames(), 2);
                     Bfg10kScroll(innerMat, 2f);
                     Bfg10kFadeSheath(innerMat, from, to,
-                            Bfg10kShotGlow * 0.6f * crackle, 0.6f * flick);
+                            Bfg10kShotGlow * 0.6f * crackle, 0.68f * flick);
                 }
 
                 // The core writhes: fresh offsets every ninth of a
@@ -15537,24 +15612,37 @@ public abstract class ConsoleAssetPages
                 if (knots != null)
                 {
                     float snap = Mathf.Floor(Time.time * 9f);
-                    float bay  = length / knots.Length;
 
                     for (int i = 0; i < knots.Length; i++)
                     {
                         if (knots[i] == null)
                             continue;
 
-                        float ox   = Mathf.PerlinNoise(snap * 1.7f, i * 13.1f) - 0.5f;
-                        float oy   = Mathf.PerlinNoise(snap * 1.7f + 50f, i * 13.1f) - 0.5f;
-                        float bite = bay * Mathf.Lerp(0.8f, 1.4f,
-                                Mathf.PerlinNoise(snap * 1.7f + 90f, i * 13.1f));
-                        float side = Bfg10kShotGlow * crackle * 0.4f;
+                        float ox = Mathf.PerlinNoise(snap * 1.7f, i * 13.1f) - 0.5f;
+                        float oy = Mathf.PerlinNoise(snap * 1.7f + 50f, i * 13.1f) - 0.5f;
+                        float side = Bfg10kShotGlow * crackle * 0.16f;
 
                         knots[i].transform.localPosition = new Vector3(
                                 ox * side, oy * side,
                                 length * ((i + 0.5f) / knots.Length));
-                        knots[i].transform.localScale = new Vector3(
-                                Bfg10kShotCore * 0.55f, Bfg10kShotCore * 0.55f, bite);
+                        knots[i].transform.localScale =
+                                Vector3.one * (Bfg10kShotCore * 1.7f);
+
+                        if (hasEye)
+                        {
+                            Vector3 toEye = fxEye - knots[i].transform.position;
+
+                            if (toEye.sqrMagnitude > 0.0001f)
+                                knots[i].transform.rotation =
+                                        Quaternion.LookRotation(toEye.normalized);
+                        }
+
+                        if (knotMat != null && knotMat[i] != null)
+                        {
+                            Bfg10kFadeSheath(knotMat[i], from, to,
+                                    Bfg10kShotGlow * 0.5f,
+                                    0.62f + 0.3f * Mathf.PerlinNoise(snap * 3.1f, i * 5.9f));
+                        }
                     }
                 }
 
@@ -15565,18 +15653,17 @@ public abstract class ConsoleAssetPages
                     float run = Mathf.Repeat((Time.time - born) * 2f, 1f);
 
                     surge.transform.localPosition = Vector3.forward * (length * (run - 0.5f));
-
-                    // A short bright knot RUNNING the line, not a
-                    // second beam. It used to be sized off the beam
-                    // length - twenty-six metres on a three hundred
-                    // metre shot - and pulsed at 40 Hz, which is
-                    // precisely what "it shot, then it shot again"
-                    // looks like. Fixed size now, capped short, so
-                    // it reads as current travelling the one line.
-                    float knot = Bfg10kShotCore * 1.45f;
                     surge.transform.localScale =
-                            new Vector3(knot, knot,
-                                    Mathf.Min(length * 0.05f, 7f * Bfg10kScale));
+                            Vector3.one * (Bfg10kShotCore * 2.4f);
+
+                    if (hasEye)
+                    {
+                        Vector3 toEye = fxEye - surge.transform.position;
+
+                        if (toEye.sqrMagnitude > 0.0001f)
+                            surge.transform.rotation =
+                                    Quaternion.LookRotation(toEye.normalized);
+                    }
                 }
 
                 if (flare != null)
@@ -15699,18 +15786,17 @@ public abstract class ConsoleAssetPages
                 // down the beam rather than a texture painted on
                 // it. Positions are beam-LOCAL, so they ride
                 // wherever the line points.
-                if (flecks[0] != null && Time.time >= fleckNext)
+                // Jump on the cadence, FACE and fade every frame: a
+                // quad held edge-on for a tenth of a second pops out
+                // of view, and a VR head moves faster than that.
+                for (int i = 0; i < flecks.Length; i++)
                 {
-                    fleckNext = Time.time + 0.1f;
+                    if (flecks[i] == null)
+                        continue;
 
-                    for (int i = 0; i < flecks.Length; i++)
+                    if (Time.time >= fleckNext)
                     {
-                        if (flecks[i] == null)
-                            continue;
-
-                        float at   = UnityEngine.Random.Range(-0.46f, 0.46f) * length;
-                        float bite = Mathf.Min(length * UnityEngine.Random.Range(0.03f, 0.08f),
-                                               Bfg10kShotCore * 6f);
+                        float at = UnityEngine.Random.Range(-0.46f, 0.46f) * length;
 
                         // Off the axis as well as along it: arcs
                         // that dance around the tube's edge read as
@@ -15723,13 +15809,25 @@ public abstract class ConsoleAssetPages
                                 UnityEngine.Random.Range(-side, side),
                                 at);
                         flecks[i].transform.localScale =
-                                new Vector3(Bfg10kShotCore * 0.8f, Bfg10kShotCore * 0.8f, bite);
-
-                        Bfg10kFadeSheath(fleckMat[i], from, to,
-                                Bfg10kShotGlow * 0.5f,
-                                0.85f * Mathf.PerlinNoise(Time.time * 31f, i * 7.3f));
+                                Vector3.one * (Bfg10kShotCore * 1.5f);
                     }
+
+                    if (hasEye)
+                    {
+                        Vector3 toEye = fxEye - flecks[i].transform.position;
+
+                        if (toEye.sqrMagnitude > 0.0001f)
+                            flecks[i].transform.rotation =
+                                    Quaternion.LookRotation(toEye.normalized);
+                    }
+
+                    Bfg10kFadeSheath(fleckMat[i], from, to,
+                            Bfg10kShotGlow * 0.5f,
+                            0.85f * Mathf.PerlinNoise(Time.time * 31f, i * 7.3f));
                 }
+
+                if (Time.time >= fleckNext)
+                    fleckNext = Time.time + 0.1f;
 
                 // The shock pushing into the wall: eases out hard,
                 // thins as it goes, gone in three quarters of a
