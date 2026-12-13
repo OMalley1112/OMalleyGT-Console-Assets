@@ -1,4 +1,4 @@
-﻿using System.Collections;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using BepInEx;
@@ -12272,6 +12272,8 @@ public abstract class ConsoleAssetPages
     private static Material        bfg10kOrbPulseMat;
     private static GameObject      bfg10kOrbHalo;
     private static Material        bfg10kOrbHaloMat;
+    private static GameObject[]    bfg10kOrbArcs;
+    private static Material[]      bfg10kOrbArcMats;
     private static ParticleSystem  bfg10kOrbSparks;
 
     // Lock-on beams standing in the room, kept so DropBfg10kFX can
@@ -12967,12 +12969,14 @@ public abstract class ConsoleAssetPages
     // One step of the boil: cycle the material through the frames
     // at fifteen steps a second - independent of the display
     // rate, so a 90 Hz headset and a 60 Hz window flow the same.
-    private static void Bfg10kBoil(Material mat, Texture2D[] frames)
+    // The phase slides a material off its neighbours', so two
+    // layers of the same texture never move in lockstep.
+    private static void Bfg10kBoil(Material mat, Texture2D[] frames, int phase = 0)
     {
         if (mat == null || frames == null || frames.Length == 0)
             return;
 
-        mat.mainTexture = frames[(int)(Time.time * 15f) % frames.Length];
+        mat.mainTexture = frames[((int)(Time.time * 15f) + phase) % frames.Length];
     }
 
     // strip = beam/feed cross-section with end fades baked in;
@@ -13205,9 +13209,12 @@ public abstract class ConsoleAssetPages
         // it facing the eye from here on.
         Bfg10kLockHudShow();
 
-        GameObject orb = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        Object.Destroy(orb.GetComponent<Collider>());
-        orb.name = "RIFTIX_Bfg10kCharge";
+        // The charge object is an EMPTY transform: the light and
+        // the VFX ride it, the plasma is all children. A
+        // full-size white sphere here read as a beach ball - the
+        // hot core is a small child now, so the ball is mostly
+        // glow with a white heart instead of the other way round.
+        GameObject orb = new("RIFTIX_Bfg10kCharge");
 
         Transform muzzle = gun.Find("Muzzle");
 
@@ -13221,17 +13228,20 @@ public abstract class ConsoleAssetPages
             orb.transform.localPosition = Vector3.forward * Bfg10kMuzzleFallback;
         }
 
-        Renderer orbRenderer = orb.GetComponent<Renderer>();
+        GameObject core = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Object.Destroy(core.GetComponent<Collider>());
+        core.name = "RIFTIX_Bfg10kCore";
+        core.transform.SetParent(orb.transform, false);
+        core.transform.localScale = Vector3.one * 0.42f;
 
-        // White-hot CORE, not a flat green ball: the green halo
-        // (below) billboards over this, so the read is plasma - a
-        // blinding centre burning through green fire.
-        if (orbRenderer != null)
+        Renderer coreRenderer = core.GetComponent<Renderer>();
+
+        if (coreRenderer != null)
         {
             Material material = FinaleOpaqueMaterial(new Color(1f, 1f, 0.95f));
 
             if (material != null)
-                SetFxMaterial(orbRenderer, material);
+                SetFxMaterial(coreRenderer, material);
         }
 
         Light light = orb.AddComponent<Light>();
@@ -13243,6 +13253,36 @@ public abstract class ConsoleAssetPages
 
         bfg10kOrb      = orb;
         bfg10kOrbLight = light;
+
+        // Three white jolts crawling over the plasma: thin
+        // segments lying RADIAL on the sphere that snap to fresh
+        // spots, angles and lengths nine times a second -
+        // electricity arcing off the ball, not a smooth balloon.
+        bfg10kOrbArcs    = new GameObject[3];
+        bfg10kOrbArcMats = new Material[3];
+
+        for (int i = 0; i < bfg10kOrbArcs.Length; i++)
+        {
+            GameObject arc = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.Destroy(arc.GetComponent<Collider>());
+            arc.name = "RIFTIX_Bfg10kOrbArc";
+            arc.transform.SetParent(orb.transform, false);
+
+            Renderer arcRenderer = arc.GetComponent<Renderer>();
+            Material  arcMat     = arcRenderer != null
+                    ? FinaleTransparentMaterial(new Color(0.95f, 1f, 1f, 0.9f)) : null;
+
+            if (arcMat != null)
+                SetFxMaterial(arcRenderer, arcMat);
+            else
+            {
+                Object.Destroy(arc);
+                arc = null;
+            }
+
+            bfg10kOrbArcs[i]    = arc;
+            bfg10kOrbArcMats[i] = arcMat;
+        }
 
         // The halo: a soft radial glow billboarded onto the eye and
         // sized off the orb's own swell. The old look was a solid
@@ -13539,6 +13579,50 @@ public abstract class ConsoleAssetPages
                         bfg10kOrbHalo.transform.position,
                         bfg10kOrbHalo.transform.position,
                         haloRadius, Mathf.Lerp(0.5f, 0.95f, k));
+            }
+        }
+
+        // The jolts: fresh spot, angle, length and blink every
+        // ninth of a second - they SNAP the way arcs do, crawling
+        // over the plasma instead of sitting on it.
+        if (bfg10kOrbArcs != null)
+        {
+            float snap = Mathf.Floor(Time.time * 9f);
+
+            for (int i = 0; i < bfg10kOrbArcs.Length; i++)
+            {
+                GameObject arc = bfg10kOrbArcs[i];
+
+                if (arc == null)
+                    continue;
+
+                Vector3 dir = new Vector3(
+                        Mathf.PerlinNoise(snap * 1.7f, i * 21.3f) - 0.5f,
+                        Mathf.PerlinNoise(snap * 1.7f + 40f, i * 21.3f) - 0.5f,
+                        Mathf.PerlinNoise(snap * 1.7f + 80f, i * 21.3f) - 0.5f);
+
+                if (dir.sqrMagnitude < 0.0001f)
+                    dir = Vector3.up;
+
+                dir.Normalize();
+
+                // Just outside the unit sphere's surface, lying
+                // along its own radius - current arcing OFF the
+                // plasma, not a stripe painted across it.
+                arc.transform.localPosition = dir * 0.52f;
+                arc.transform.rotation      = Quaternion.LookRotation(dir);
+                arc.transform.localScale = new Vector3(
+                        0.05f, 0.05f,
+                        Mathf.Lerp(0.25f, 0.85f,
+                                Mathf.PerlinNoise(snap * 1.7f + 120f, i * 21.3f)));
+
+                if (bfg10kOrbArcMats != null && bfg10kOrbArcMats[i] != null)
+                {
+                    float blink = Mathf.PerlinNoise(snap * 3.1f, i * 5.9f);
+
+                    bfg10kOrbArcMats[i].color = new Color(0.95f, 1f, 1f,
+                            Mathf.Lerp(0.35f, 0.95f, blink));
+                }
             }
         }
 
@@ -14236,6 +14320,8 @@ public abstract class ConsoleAssetPages
         bfg10kOrbPulseMat = null;
         bfg10kOrbHalo     = null;
         bfg10kOrbHaloMat  = null;
+        bfg10kOrbArcs     = null;
+        bfg10kOrbArcMats  = null;
         bfg10kOrbSparks   = null;
         bfg10kDisc        = null;
         bfg10kDiscMat     = null;
@@ -14456,6 +14542,55 @@ public abstract class ConsoleAssetPages
                 SetFxMaterial(coreRenderer, material);
         }
 
+        // TWO layers of moving energy: the wide glow, then this
+        // hot inner line boiling a quarter-phase behind it. One
+        // flat gradient reads as a decal; two counter-phased
+        // layers read as depth.
+        GameObject glowIn = new("glowIn");
+        glowIn.transform.SetParent(beam.transform, false);
+
+        Material innerMat = FinaleTransparentMaterial(new Color(0.8f, 1f, 0.78f, 0.5f));
+
+        if (innerMat != null)
+        {
+            innerMat.mainTexture = Bfg10kStripFrames()[0];
+            Bfg10kMakeGlow(glowIn, innerMat,
+                    Bfg10kBeamGlow * 0.6f, Bfg10kBeamGlow * 0.6f);
+        }
+        else
+        {
+            Object.Destroy(glowIn);
+            glowIn = null;
+        }
+
+        // The white line WRITHES: short hot segments whose lateral
+        // offsets snap into a fresh arrangement nine times a
+        // second, so the core crawls like live arc instead of
+        // standing there as one perfectly straight bar.
+        GameObject[] knots = new GameObject[5];
+
+        for (int i = 0; i < knots.Length; i++)
+        {
+            GameObject knot = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.Destroy(knot.GetComponent<Collider>());
+            knot.name = "RIFTIX_Bfg10kKnot";
+            knot.transform.SetParent(beam.transform, false);
+
+            Renderer knotRenderer = knot.GetComponent<Renderer>();
+            Material  knotMat     = knotRenderer != null
+                    ? FinaleOpaqueMaterial(new Color(1f, 1f, 1f)) : null;
+
+            if (knotMat != null)
+                SetFxMaterial(knotRenderer, knotMat);
+            else
+            {
+                Object.Destroy(knot);
+                knot = null;
+            }
+
+            knots[i] = knot;
+        }
+
         // The current IN the line: a bright knot of energy running
         // the beam from mouth to target over and over, so it reads
         // as power flowing rather than a painted bar. A child of the
@@ -14511,6 +14646,48 @@ public abstract class ConsoleAssetPages
                 // out as the eye approaches the line.
                 Bfg10kFadeSheath(sheathMat, from, target.position,
                         Bfg10kBeamGlow * crackle, 0.55f);
+
+                // The hot inner line rides inside the wide glow -
+                // narrower, brighter, boiling a quarter-phase
+                // behind the outer layer.
+                if (glowIn != null)
+                {
+                    Bfg10kSizeGlow(glowIn.transform,
+                            Bfg10kBeamGlow * 0.6f * crackle, length);
+                }
+
+                if (innerMat != null)
+                {
+                    Bfg10kBoil(innerMat, Bfg10kStripFrames(), 2);
+                    Bfg10kFadeSheath(innerMat, from, target.position,
+                            Bfg10kBeamGlow * 0.6f * crackle, 0.6f);
+                }
+
+                // The core writhes: fresh offsets every ninth of a
+                // second - arcs SNAP, they do not glide.
+                if (knots != null)
+                {
+                    float snap = Mathf.Floor(Time.time * 9f);
+                    float bay  = length / knots.Length;
+
+                    for (int i = 0; i < knots.Length; i++)
+                    {
+                        if (knots[i] == null)
+                            continue;
+
+                        float ox   = Mathf.PerlinNoise(snap * 1.7f, i * 13.1f) - 0.5f;
+                        float oy   = Mathf.PerlinNoise(snap * 1.7f + 50f, i * 13.1f) - 0.5f;
+                        float bite = bay * Mathf.Lerp(0.8f, 1.4f,
+                                Mathf.PerlinNoise(snap * 1.7f + 90f, i * 13.1f));
+                        float side = Bfg10kBeamGlow * crackle * 0.4f;
+
+                        knots[i].transform.localPosition = new Vector3(
+                                ox * side, oy * side,
+                                length * ((i + 0.5f) / knots.Length));
+                        knots[i].transform.localScale = new Vector3(
+                                Bfg10kBeamCore * 0.55f, Bfg10kBeamCore * 0.55f, bite);
+                    }
+                }
 
                 if (surge != null)
                 {
@@ -14591,6 +14768,55 @@ public abstract class ConsoleAssetPages
 
             if (material != null)
                 SetFxMaterial(coreRenderer, material);
+        }
+
+        // TWO layers of moving energy: the wide glow, then this
+        // hot inner line boiling a quarter-phase behind it. One
+        // flat gradient reads as a decal; two counter-phased
+        // layers read as depth.
+        GameObject glowIn = new("glowIn");
+        glowIn.transform.SetParent(beam.transform, false);
+
+        Material innerMat = FinaleTransparentMaterial(new Color(0.8f, 1f, 0.78f, 0.5f));
+
+        if (innerMat != null)
+        {
+            innerMat.mainTexture = Bfg10kStripFrames()[0];
+            Bfg10kMakeGlow(glowIn, innerMat,
+                    Bfg10kShotGlow * 0.6f, Bfg10kShotGlow * 0.6f);
+        }
+        else
+        {
+            Object.Destroy(glowIn);
+            glowIn = null;
+        }
+
+        // The white line WRITHES: short hot segments whose lateral
+        // offsets snap into a fresh arrangement nine times a
+        // second, so the core crawls like live arc instead of
+        // standing there as one perfectly straight bar.
+        GameObject[] knots = new GameObject[7];
+
+        for (int i = 0; i < knots.Length; i++)
+        {
+            GameObject knot = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.Destroy(knot.GetComponent<Collider>());
+            knot.name = "RIFTIX_Bfg10kKnot";
+            knot.transform.SetParent(beam.transform, false);
+
+            Renderer knotRenderer = knot.GetComponent<Renderer>();
+            Material  knotMat     = knotRenderer != null
+                    ? FinaleOpaqueMaterial(new Color(1f, 1f, 1f)) : null;
+
+            if (knotMat != null)
+                SetFxMaterial(knotRenderer, knotMat);
+            else
+            {
+                Object.Destroy(knot);
+                knot = null;
+            }
+
+            knots[i] = knot;
         }
 
         // The impact pool: only born when the beam actually met
@@ -14942,6 +15168,48 @@ public abstract class ConsoleAssetPages
                 // out as the eye approaches the line.
                 Bfg10kFadeSheath(sheathMat, from, to,
                         Bfg10kShotGlow * crackle, 0.45f);
+
+                // The hot inner line rides inside the wide glow -
+                // narrower, brighter, boiling a quarter-phase
+                // behind the outer layer.
+                if (glowIn != null)
+                {
+                    Bfg10kSizeGlow(glowIn.transform,
+                            Bfg10kShotGlow * 0.6f * crackle, length);
+                }
+
+                if (innerMat != null)
+                {
+                    Bfg10kBoil(innerMat, Bfg10kStripFrames(), 2);
+                    Bfg10kFadeSheath(innerMat, from, to,
+                            Bfg10kShotGlow * 0.6f * crackle, 0.6f);
+                }
+
+                // The core writhes: fresh offsets every ninth of a
+                // second - arcs SNAP, they do not glide.
+                if (knots != null)
+                {
+                    float snap = Mathf.Floor(Time.time * 9f);
+                    float bay  = length / knots.Length;
+
+                    for (int i = 0; i < knots.Length; i++)
+                    {
+                        if (knots[i] == null)
+                            continue;
+
+                        float ox   = Mathf.PerlinNoise(snap * 1.7f, i * 13.1f) - 0.5f;
+                        float oy   = Mathf.PerlinNoise(snap * 1.7f + 50f, i * 13.1f) - 0.5f;
+                        float bite = bay * Mathf.Lerp(0.8f, 1.4f,
+                                Mathf.PerlinNoise(snap * 1.7f + 90f, i * 13.1f));
+                        float side = Bfg10kShotGlow * crackle * 0.4f;
+
+                        knots[i].transform.localPosition = new Vector3(
+                                ox * side, oy * side,
+                                length * ((i + 0.5f) / knots.Length));
+                        knots[i].transform.localScale = new Vector3(
+                                Bfg10kShotCore * 0.55f, Bfg10kShotCore * 0.55f, bite);
+                    }
+                }
 
                 if (surge != null)
                 {
