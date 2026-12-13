@@ -12322,6 +12322,15 @@ public abstract class ConsoleAssetPages
     private static Material[]      bfg10kOrbArcMats;
     private static ParticleSystem  bfg10kOrbSparks;
 
+    // The luminous layers: the boiling heart of the ball, a wide
+    // soft bloom spilling past it, and the four-point lens spike
+    // crossing the bloom. All animated in GrowOrb.
+    private static Material        bfg10kOrbCoreMat;
+    private static GameObject      bfg10kOrbBloom;
+    private static Material        bfg10kOrbBloomMat;
+    private static GameObject      bfg10kOrbStar;
+    private static Material        bfg10kOrbStarMat;
+
     // Lock-on beams standing in the room, kept so DropBfg10kFX can
     // take them down with the gun that fired them - the BFG 9000's
     // list is its own, so a remove of one gun never kills the other's
@@ -13115,6 +13124,63 @@ public abstract class ConsoleAssetPages
         return built;
     }
 
+    // SOLID plasma frames: the same rolling lattice noise, but in
+    // RGB at full alpha. Opaque surfaces - the beam's white core,
+    // the orb's heart - carry these, so they BOIL instead of being
+    // painted flat. Grey runs 0.45..1, which is turbulence you can
+    // see without the core ever going dark.
+    private static Texture2D[] bfg10kPlasmaFrames;
+
+    private static Texture2D[] Bfg10kPlasmaFrames()
+    {
+        if (bfg10kPlasmaFrames != null)
+            return bfg10kPlasmaFrames;
+
+        const int size   = 128;
+        const int frames = 4;
+
+        Texture2D[] built  = new Texture2D[frames];
+        Color[]     pixels = new Color[size * size];
+
+        float[,] latA = Bfg10kLattice(8);
+        float[,] latB = Bfg10kLattice(24);
+
+        for (int f = 0; f < frames; f++)
+        {
+            Texture2D tex = new(size, size, TextureFormat.RGBA32, false);
+            tex.wrapMode = TextureWrapMode.Clamp;
+
+            float shift = (float)f / frames;
+
+            for (int y = 0; y < size; y++)
+            {
+                float v = y / (size - 1f);
+
+                for (int x = 0; x < size; x++)
+                {
+                    float u = x / (size - 1f);
+
+                    float n = Bfg10kNoiseAt(latA, 8,
+                                    u * 3f, v * 7f - shift) * 0.65f
+                            + Bfg10kNoiseAt(latB, 24,
+                                    u * 9f, v * 21f - shift * 2f) * 0.35f;
+
+                    float g = Mathf.Lerp(0.45f, 1f, n);
+
+                    pixels[y * size + x] = new Color(g, g, g, 1f);
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply();
+
+            built[f] = tex;
+        }
+
+        bfg10kPlasmaFrames = built;
+        return bfg10kPlasmaFrames;
+    }
+
     // A wrapped lattice of random values: the noise reads it with
     // modulo indices, so every frame can sample at a shifted
     // offset and loop back to the first without a seam.
@@ -13297,10 +13363,18 @@ public abstract class ConsoleAssetPages
 
         if (coreRenderer != null)
         {
-            Material material = FinaleOpaqueMaterial(new Color(1f, 1f, 0.95f));
+            Material material = FinaleOpaqueMaterial(new Color(0.85f, 1f, 0.9f));
 
             if (material != null)
+            {
+                // The heart carries rolling plasma frames, so the
+                // middle of the charge CHURNS instead of sitting
+                // there as a smooth white ball.
+                material.mainTexture = Bfg10kPlasmaFrames()[0];
                 SetFxMaterial(coreRenderer, material);
+
+                bfg10kOrbCoreMat = material;
+            }
         }
 
         Light light = orb.AddComponent<Light>();
@@ -13372,6 +13446,75 @@ public abstract class ConsoleAssetPages
             {
                 Object.Destroy(halo);
             }
+        }
+
+        // The BLOOM and the LENS SPIKE: the two layers a game
+        // charge has that a bare sphere does not - a wide soft skirt
+        // of light spilling well past the body, and a four-point
+        // star crossing it. Both billboards onto the eye in GrowOrb
+        // and grow with the clock.
+        GameObject bloom = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        Object.Destroy(bloom.GetComponent<Collider>());
+        bloom.name = "RIFTIX_Bfg10kBloom";
+        bloom.transform.SetParent(orb.transform, false);
+
+        Renderer bloomRenderer = bloom.GetComponent<Renderer>();
+
+        if (bloomRenderer != null)
+        {
+            Material bloomMat = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.45f, 0.3f), true);
+
+            if (bloomMat != null)
+            {
+                bloomMat.mainTexture = Bfg10kGlowTexture();
+                SetFxMaterial(bloomRenderer, bloomMat);
+
+                bfg10kOrbBloom    = bloom;
+                bfg10kOrbBloomMat = bloomMat;
+            }
+            else
+            {
+                Object.Destroy(bloom);
+            }
+        }
+
+        GameObject star = new("RIFTIX_Bfg10kStar");
+        star.transform.SetParent(orb.transform, false);
+
+        Material starMat = FinaleTransparentMaterial(new Color(0.7f, 1f, 0.75f, 0.8f), true);
+
+        if (starMat != null)
+        {
+            starMat.mainTexture = Bfg10kGlowTexture();
+
+            for (int i = 0; i < 2; i++)
+            {
+                GameObject spike = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                Object.Destroy(spike.GetComponent<Collider>());
+                spike.name = "RIFTIX_Bfg10kSpike";
+                spike.transform.SetParent(star.transform, false);
+
+                // Scaled, not rotated: a child rotated ninety
+                // degrees would inherit the parent's thin axis on
+                // its long one and collapse to a stub.
+                spike.transform.localScale = i == 0
+                        ? new Vector3(1f, 0.12f, 1f)
+                        : new Vector3(0.12f, 1f, 1f);
+
+                Renderer spikeRenderer = spike.GetComponent<Renderer>();
+
+                if (spikeRenderer != null)
+                    SetFxMaterial(spikeRenderer, starMat);
+                else
+                    Object.Destroy(spike);
+            }
+
+            bfg10kOrbStar    = star;
+            bfg10kOrbStarMat = starMat;
+        }
+        else
+        {
+            Object.Destroy(star);
         }
 
         // Charge VFX, both parented to the orb so one Destroy takes
@@ -13639,6 +13782,74 @@ public abstract class ConsoleAssetPages
                         bfg10kOrbHalo.transform.position,
                         bfg10kOrbHalo.transform.position,
                         haloRadius, Mathf.Lerp(0.5f, 0.95f, k));
+            }
+        }
+
+        // The heart boils: plasma frames crawling over the core so
+        // the middle of the charge is churning light, not a smooth
+        // white ball.
+        if (bfg10kOrbCoreMat != null)
+            Bfg10kBoil(bfg10kOrbCoreMat, Bfg10kPlasmaFrames());
+
+        // The bloom: a wide soft skirt of light well past the body,
+        // on the eye, breathing with the clock. This is the layer
+        // that reads as LUMINOUS instead of as a sphere with a glow
+        // behind it.
+        if (bfg10kOrbBloom != null)
+        {
+            bfg10kOrbBloom.transform.localScale =
+                    Vector3.one * Mathf.Lerp(3.6f, 5.6f, k);
+
+            if (Bfg10kEye(out Vector3 bloomEye))
+            {
+                Vector3 toEye = bloomEye - bfg10kOrbBloom.transform.position;
+
+                if (toEye.sqrMagnitude > 0.0001f)
+                    bfg10kOrbBloom.transform.rotation =
+                            Quaternion.LookRotation(toEye.normalized);
+            }
+
+            if (bfg10kOrbBloomMat != null)
+            {
+                Bfg10kBoil(bfg10kOrbBloomMat, Bfg10kGlowFrames(), 1);
+                Bfg10kScroll(bfg10kOrbBloomMat, 0.8f);
+
+                Bfg10kFadeSheath(bfg10kOrbBloomMat,
+                        bfg10kOrbBloom.transform.position,
+                        bfg10kOrbBloom.transform.position,
+                        bfg10kOrbBloom.transform.lossyScale.x * 0.5f,
+                        Mathf.Lerp(0.14f, 0.4f, k));
+            }
+        }
+
+        // The lens spike: four points of light crossing the bloom.
+        // It stretches faster than the body, so the last seconds
+        // pull the charge into a cross.
+        if (bfg10kOrbStar != null)
+        {
+            float reach = Mathf.Lerp(3.4f, 6.5f, k * k);
+
+            bfg10kOrbStar.transform.localScale = Vector3.one * reach;
+
+            if (Bfg10kEye(out Vector3 starEye))
+            {
+                Vector3 toEye = starEye - bfg10kOrbStar.transform.position;
+
+                if (toEye.sqrMagnitude > 0.0001f)
+                    bfg10kOrbStar.transform.rotation =
+                            Quaternion.LookRotation(toEye.normalized);
+            }
+
+            if (bfg10kOrbStarMat != null)
+            {
+                // Width off the THIN axis of a spike, so the fade
+                // measures the streak and not its reach.
+                float starWidth = bfg10kOrbStar.transform.lossyScale.x * 0.12f * 0.5f;
+
+                Bfg10kFadeSheath(bfg10kOrbStarMat,
+                        bfg10kOrbStar.transform.position,
+                        bfg10kOrbStar.transform.position,
+                        starWidth, Mathf.Lerp(0.25f, 0.8f, k));
             }
         }
 
@@ -14387,6 +14598,11 @@ public abstract class ConsoleAssetPages
         bfg10kOrbArcs     = null;
         bfg10kOrbArcMats  = null;
         bfg10kOrbSparks   = null;
+        bfg10kOrbCoreMat  = null;
+        bfg10kOrbBloom    = null;
+        bfg10kOrbBloomMat = null;
+        bfg10kOrbStar     = null;
+        bfg10kOrbStarMat  = null;
         bfg10kDisc        = null;
         bfg10kDiscMat     = null;
         bfg10kFeed        = null;
@@ -14597,13 +14813,22 @@ public abstract class ConsoleAssetPages
         core.transform.SetParent(beam.transform, false);
 
         Renderer coreRenderer = core.GetComponent<Renderer>();
+        Material  coreMat     = null;
 
         if (coreRenderer != null)
         {
             Material material = FinaleOpaqueMaterial(new Color(1f, 1f, 0.96f));
 
             if (material != null)
+            {
+                // Rolling plasma frames on the white line: the core
+                // BOILS like the rest of the energy instead of
+                // standing there as a smooth plastic rod.
+                material.mainTexture = Bfg10kPlasmaFrames()[0];
                 SetFxMaterial(coreRenderer, material);
+
+                coreMat = material;
+            }
         }
 
         // TWO layers of moving energy: the wide glow, then this
@@ -14694,6 +14919,12 @@ public abstract class ConsoleAssetPages
                 float crackle = 1f + 0.10f *
                         (Mathf.PerlinNoise(Time.time * 4.5f, 11.3f) - 0.5f);
 
+                // Fast brightness flicker over the width breath -
+                // light never holds steady, and a beam that does
+                // reads as a texture pasted on the scene.
+                float flick = 0.82f + 0.18f *
+                        Mathf.PerlinNoise(Time.time * 16f, 3.3f);
+
                 // The boil: noise racing down the line frame by
                 // frame - the energy never sits still.
                 Bfg10kBoil(sheathMat, Bfg10kStripFrames());
@@ -14710,7 +14941,7 @@ public abstract class ConsoleAssetPages
                 // Never solid green from in here: the sheath fades
                 // out as the eye approaches the line.
                 Bfg10kFadeSheath(sheathMat, from, target.position,
-                        Bfg10kBeamGlow * crackle, 0.55f);
+                        Bfg10kBeamGlow * crackle, 0.55f * flick);
 
                 // The hot inner line rides inside the wide glow -
                 // narrower, brighter, boiling a quarter-phase
@@ -14726,7 +14957,7 @@ public abstract class ConsoleAssetPages
                     Bfg10kBoil(innerMat, Bfg10kStripFrames(), 2);
                     Bfg10kScroll(innerMat, 1.7f);
                     Bfg10kFadeSheath(innerMat, from, target.position,
-                            Bfg10kBeamGlow * 0.6f * crackle, 0.6f);
+                            Bfg10kBeamGlow * 0.6f * crackle, 0.6f * flick);
                 }
 
                 // The core writhes: fresh offsets every ninth of a
@@ -14777,6 +15008,9 @@ public abstract class ConsoleAssetPages
                     core.transform.localScale =
                             new Vector3(Bfg10kBeamCore * crackle, Bfg10kBeamCore * crackle, length);
                 }
+
+                if (coreMat != null)
+                    Bfg10kBoil(coreMat, Bfg10kPlasmaFrames());
             }
 
             yield return null;
@@ -14827,13 +15061,22 @@ public abstract class ConsoleAssetPages
         core.transform.SetParent(beam.transform, false);
 
         Renderer coreRenderer = core.GetComponent<Renderer>();
+        Material  coreMat     = null;
 
         if (coreRenderer != null)
         {
             Material material = FinaleOpaqueMaterial(new Color(1f, 1f, 0.96f));
 
             if (material != null)
+            {
+                // Rolling plasma frames on the white line: the core
+                // BOILS like the rest of the energy instead of
+                // standing there as a smooth plastic rod.
+                material.mainTexture = Bfg10kPlasmaFrames()[0];
                 SetFxMaterial(coreRenderer, material);
+
+                coreMat = material;
+            }
         }
 
         // TWO layers of moving energy: the wide glow, then this
@@ -15248,6 +15491,12 @@ public abstract class ConsoleAssetPages
                 float crackle = 1f + 0.10f *
                         (Mathf.PerlinNoise(Time.time * 4.5f, 7.7f) - 0.5f);
 
+                // Fast brightness flicker over the width breath -
+                // light never holds steady, and a beam that does
+                // reads as a texture pasted on the scene.
+                float flick = 0.82f + 0.18f *
+                        Mathf.PerlinNoise(Time.time * 16f, 3.3f);
+
                 // The boil: noise racing from muzzle to wall frame
                 // by frame - the energy never sits still.
                 Bfg10kBoil(sheathMat, Bfg10kStripFrames());
@@ -15264,7 +15513,7 @@ public abstract class ConsoleAssetPages
                 // Never solid green from in here: the sheath fades
                 // out as the eye approaches the line.
                 Bfg10kFadeSheath(sheathMat, from, to,
-                        Bfg10kShotGlow * crackle, 0.45f);
+                        Bfg10kShotGlow * crackle, 0.45f * flick);
 
                 // The hot inner line rides inside the wide glow -
                 // narrower, brighter, boiling a quarter-phase
@@ -15280,7 +15529,7 @@ public abstract class ConsoleAssetPages
                     Bfg10kBoil(innerMat, Bfg10kStripFrames(), 2);
                     Bfg10kScroll(innerMat, 2f);
                     Bfg10kFadeSheath(innerMat, from, to,
-                            Bfg10kShotGlow * 0.6f * crackle, 0.6f);
+                            Bfg10kShotGlow * 0.6f * crackle, 0.6f * flick);
                 }
 
                 // The core writhes: fresh offsets every ninth of a
@@ -15356,6 +15605,9 @@ public abstract class ConsoleAssetPages
                     core.transform.localScale =
                             new Vector3(Bfg10kShotCore * crackle, Bfg10kShotCore * crackle, length);
                 }
+
+                if (coreMat != null)
+                    Bfg10kBoil(coreMat, Bfg10kPlasmaFrames());
 
                 if (pool != null)
                 {
