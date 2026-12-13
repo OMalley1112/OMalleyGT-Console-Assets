@@ -2317,10 +2317,24 @@ public abstract class ConsoleAssetPages
         return quad;
     }
 
-    private static Material FinaleTransparentMaterial(Color color)
+    // Additive (SrcAlpha / One) when asked: the layer still fades
+    // with its alpha - every camera fade and lerp keeps working -
+    // but overlapping layers ADD light instead of covering each
+    // other. That is the difference between energy that glows and
+    // a green decal painted over the scene.
+    private static Material FinaleTransparentMaterial(Color color, bool additive = false)
     {
-        Shader shader =
-                Shader.Find("Sprites/Default")
+        Shader shader = null;
+
+        if (additive)
+        {
+            shader =
+                    Shader.Find("Universal Render Pipeline/Unlit")
+                    ?? Shader.Find("Universal Render Pipeline/Lit");
+        }
+
+        shader = shader
+                ?? Shader.Find("Sprites/Default")
                 ?? Shader.Find("Unlit/Transparent")
                 ?? Shader.Find("Legacy Shaders/Transparent/Diffuse");
 
@@ -2329,6 +2343,38 @@ public abstract class ConsoleAssetPages
 
         Material material = new(shader);
         material.color = color;
+
+        if (additive)
+        {
+            if (material.HasProperty("_SrcBlend") && material.HasProperty("_DstBlend"))
+            {
+                material.SetOverrideTag("RenderType", "Transparent");
+                material.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                material.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.One);
+                material.SetInt("_ZWrite", 0);
+
+                if (material.HasProperty("_Surface"))
+                    material.SetFloat("_Surface", 1f);
+
+                material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+            }
+            else
+            {
+                // No blend knobs on that shader: alpha blending is
+                // still correct, opaque quads would not be.
+                Object.Destroy(material);
+
+                Shader fallback =
+                        Shader.Find("Sprites/Default")
+                        ?? Shader.Find("Unlit/Transparent");
+
+                if (fallback == null)
+                    return null;
+
+                material = new(fallback);
+                material.color = color;
+            }
+        }
 
         return material;
     }
@@ -12979,6 +13025,19 @@ public abstract class ConsoleAssetPages
         mat.mainTexture = frames[((int)(Time.time * 15f) + phase) % frames.Length];
     }
 
+    // Real UV flow under the boil: URP Unlit honours _BaseMap_ST,
+    // so the strip SLIDES down the line while the frames swap on
+    // top - two speeds of motion at once, which is what running
+    // energy looks like instead of a texture wobbling in place.
+    // Absolute from Time.time, so every display rate agrees.
+    private static void Bfg10kScroll(Material mat, float speed)
+    {
+        if (mat == null || !mat.HasProperty("_BaseMap"))
+            return;
+
+        mat.SetTextureOffset("_BaseMap", new Vector2(0f, -Time.time * speed));
+    }
+
     // strip = beam/feed cross-section with end fades baked in;
     // round = radial body for the halo and the pool. Noise rolls
     // UP the texture by one lattice cell per four-frame cycle -
@@ -13270,7 +13329,7 @@ public abstract class ConsoleAssetPages
 
             Renderer arcRenderer = arc.GetComponent<Renderer>();
             Material  arcMat     = arcRenderer != null
-                    ? FinaleTransparentMaterial(new Color(0.95f, 1f, 1f, 0.9f)) : null;
+                    ? FinaleTransparentMaterial(new Color(0.95f, 1f, 1f, 0.9f), true) : null;
 
             if (arcMat != null)
                 SetFxMaterial(arcRenderer, arcMat);
@@ -13299,7 +13358,7 @@ public abstract class ConsoleAssetPages
 
         if (haloRenderer != null)
         {
-            Material haloMat = FinaleTransparentMaterial(new Color(0.45f, 1f, 0.55f, 0.6f));
+            Material haloMat = FinaleTransparentMaterial(new Color(0.2f, 1f, 0.35f, 0.6f), true);
 
             if (haloMat != null)
             {
@@ -13329,7 +13388,7 @@ public abstract class ConsoleAssetPages
 
         if (pulseRenderer != null)
         {
-            Material pulseMat = FinaleTransparentMaterial(new Color(0.5f, 1f, 0.55f, 0.45f));
+            Material pulseMat = FinaleTransparentMaterial(new Color(0.5f, 1f, 0.55f, 0.45f), true);
 
             // The wavefront band: the ripple reads as a RING
             // expanding off the orb, not a hard-edged shell sphere
@@ -13387,7 +13446,7 @@ public abstract class ConsoleAssetPages
 
         if (sparksRenderer != null)
         {
-            Material sparkMat = FinaleTransparentMaterial(new Color(0.65f, 1f, 0.6f, 0.95f));
+            Material sparkMat = FinaleTransparentMaterial(new Color(0.65f, 1f, 0.6f, 0.95f), true);
 
             // Round soft sparks, not little green SQUARES: the
             // default particle quad with no texture is a flat box,
@@ -13423,7 +13482,7 @@ public abstract class ConsoleAssetPages
 
             if (discRenderer != null)
             {
-                discMat = FinaleTransparentMaterial(new Color(0.45f, 1f, 0.5f, 0.2f));
+                discMat = FinaleTransparentMaterial(new Color(0.2f, 1f, 0.3f, 0.25f), true);
 
                 // Soft-edged pool: the flat cylinder disc had a hard
                 // circle burned into the floor. The boiled round
@@ -13477,7 +13536,7 @@ public abstract class ConsoleAssetPages
         bfg10kFeedStart = mouthLocal.z - Bfg10kMeshLen * 0.98f;
         bfg10kFeedTop   = new Vector3(mouthLocal.x, topLocal + 0.6f, 0f);
 
-        Material feedMat = FinaleTransparentMaterial(new Color(0.6f, 1f, 0.6f, 0.5f));
+        Material feedMat = FinaleTransparentMaterial(new Color(0.3f, 1f, 0.35f, 0.55f), true);
 
         if (feedMat != null)
         {
@@ -13574,6 +13633,7 @@ public abstract class ConsoleAssetPages
                 // like everything else here: standing inside the
                 // glow dims it instead of washing the view green.
                 Bfg10kBoil(bfg10kOrbHaloMat, Bfg10kGlowFrames());
+                Bfg10kScroll(bfg10kOrbHaloMat, 1.2f);
 
                 Bfg10kFadeSheath(bfg10kOrbHaloMat,
                         bfg10kOrbHalo.transform.position,
@@ -13654,6 +13714,8 @@ public abstract class ConsoleAssetPages
                 // a charge ripple, not a dome.
                 float shellRadius = bfg10kOrbPulse.transform.lossyScale.x * 0.5f;
 
+                Bfg10kScroll(bfg10kOrbPulseMat, 2.4f);
+
                 Bfg10kFadeSheath(bfg10kOrbPulseMat,
                         bfg10kOrbPulse.transform.position,
                         bfg10kOrbPulse.transform.position,
@@ -13681,6 +13743,7 @@ public abstract class ConsoleAssetPages
 
                 // Boiling under the cannon, not a painted circle.
                 Bfg10kBoil(bfg10kDiscMat, Bfg10kGlowFrames());
+                Bfg10kScroll(bfg10kDiscMat, 0.5f);
 
                 Bfg10kFadeSheath(bfg10kDiscMat,
                         bfg10kDisc.transform.position, bfg10kDisc.transform.position,
@@ -13718,6 +13781,7 @@ public abstract class ConsoleAssetPages
                 Vector3   dir = ft.forward;
 
                 Bfg10kBoil(bfg10kFeedMat, Bfg10kStripFrames());
+                Bfg10kScroll(bfg10kFeedMat, 2.6f);
 
                 Bfg10kFadeSheath(bfg10kFeedMat,
                         mid - dir * len * 0.5f * Bfg10kScale,
@@ -14046,7 +14110,7 @@ public abstract class ConsoleAssetPages
 
             if (r != null)
             {
-                mat = FinaleTransparentMaterial(new Color(0.85f, 1f, 0.9f, 0.95f));
+                mat = FinaleTransparentMaterial(new Color(0.85f, 1f, 0.9f, 0.95f), true);
 
                 if (mat != null)
                     SetFxMaterial(r, mat);
@@ -14515,7 +14579,7 @@ public abstract class ConsoleAssetPages
         // Low alpha on purpose: at 0.5 a beam crossing the view
         // washed the sky green. The fade below finishes the job
         // up close.
-        Material sheathMat = FinaleTransparentMaterial(new Color(0.4f, 1f, 0.48f, 0.4f));
+        Material sheathMat = FinaleTransparentMaterial(new Color(0.15f, 1f, 0.3f, 0.42f), true);
 
         if (sheathMat != null)
         {
@@ -14549,7 +14613,7 @@ public abstract class ConsoleAssetPages
         GameObject glowIn = new("glowIn");
         glowIn.transform.SetParent(beam.transform, false);
 
-        Material innerMat = FinaleTransparentMaterial(new Color(0.8f, 1f, 0.78f, 0.5f));
+        Material innerMat = FinaleTransparentMaterial(new Color(0.8f, 1f, 0.78f, 0.5f), true);
 
         if (innerMat != null)
         {
@@ -14633,6 +14697,7 @@ public abstract class ConsoleAssetPages
                 // The boil: noise racing down the line frame by
                 // frame - the energy never sits still.
                 Bfg10kBoil(sheathMat, Bfg10kStripFrames());
+                Bfg10kScroll(sheathMat, 0.7f);
 
                 beam.transform.position = from + span * 0.5f;
                 beam.transform.rotation = Quaternion.LookRotation(span / length);
@@ -14659,6 +14724,7 @@ public abstract class ConsoleAssetPages
                 if (innerMat != null)
                 {
                     Bfg10kBoil(innerMat, Bfg10kStripFrames(), 2);
+                    Bfg10kScroll(innerMat, 1.7f);
                     Bfg10kFadeSheath(innerMat, from, target.position,
                             Bfg10kBeamGlow * 0.6f * crackle, 0.6f);
                 }
@@ -14743,7 +14809,7 @@ public abstract class ConsoleAssetPages
         // Low alpha on purpose: at 0.5 a beam crossing the view
         // washed the sky green. The fade below finishes the job
         // up close.
-        Material sheathMat = FinaleTransparentMaterial(new Color(0.35f, 1f, 0.42f, 0.3f));
+        Material sheathMat = FinaleTransparentMaterial(new Color(0.12f, 1f, 0.25f, 0.35f), true);
 
         if (sheathMat != null)
         {
@@ -14777,7 +14843,7 @@ public abstract class ConsoleAssetPages
         GameObject glowIn = new("glowIn");
         glowIn.transform.SetParent(beam.transform, false);
 
-        Material innerMat = FinaleTransparentMaterial(new Color(0.8f, 1f, 0.78f, 0.5f));
+        Material innerMat = FinaleTransparentMaterial(new Color(0.8f, 1f, 0.78f, 0.5f), true);
 
         if (innerMat != null)
         {
@@ -14893,7 +14959,7 @@ public abstract class ConsoleAssetPages
 
             if (flareRenderer != null)
             {
-                flareMat = FinaleTransparentMaterial(new Color(0.55f, 1f, 0.55f, 0.7f));
+                flareMat = FinaleTransparentMaterial(new Color(0.3f, 1f, 0.35f, 0.7f), true);
 
                 if (flareMat != null)
                     SetFxMaterial(flareRenderer, flareMat);
@@ -14930,7 +14996,7 @@ public abstract class ConsoleAssetPages
 
         if (ringRenderer != null)
         {
-            ringMat = FinaleTransparentMaterial(new Color(0.6f, 1f, 0.6f, 0.45f));
+            ringMat = FinaleTransparentMaterial(new Color(0.3f, 1f, 0.35f, 0.5f), true);
 
             // The band texture turns the flat disc into an actual
             // wavefront: bright ring, transparent middle.
@@ -14949,6 +15015,33 @@ public abstract class ConsoleAssetPages
         {
             Object.Destroy(ring);
             ring = null;
+        }
+
+        // The mouth FLASH: the instant the shot leaves, a white-hot
+        // additive ball at the muzzle swells and dies inside a
+        // quarter of a second - the punctuation that makes the
+        // discharge read as an event instead of a line appearing.
+        GameObject flash   = null;
+        Material  flashMat = null;
+
+        flash = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Object.Destroy(flash.GetComponent<Collider>());
+        flash.name = "RIFTIX_Bfg10kFlash";
+        flash.transform.position = from;
+
+        Renderer flashRenderer = flash.GetComponent<Renderer>();
+
+        if (flashRenderer != null)
+        {
+            flashMat = FinaleTransparentMaterial(new Color(0.85f, 1f, 0.9f, 0.95f), true);
+
+            if (flashMat != null)
+                SetFxMaterial(flashRenderer, flashMat);
+            else
+            {
+                Object.Destroy(flash);
+                flash = null;
+            }
         }
 
         // The wall SHOCK: a flat ring bursting OUT of the impact
@@ -14997,7 +15090,7 @@ public abstract class ConsoleAssetPages
 
             if (echoRenderer != null)
             {
-                echoMat = FinaleTransparentMaterial(new Color(0.8f, 1f, 0.85f, 0.8f));
+                echoMat = FinaleTransparentMaterial(new Color(0.8f, 1f, 0.85f, 0.8f), true);
 
                 // Same wavefront band as the muzzle's blast front.
                 if (echoMat != null)
@@ -15033,7 +15126,7 @@ public abstract class ConsoleAssetPages
 
             if (impactRenderer != null)
             {
-                impactMat = FinaleTransparentMaterial(new Color(0.7f, 1f, 0.7f, 0.6f));
+                impactMat = FinaleTransparentMaterial(new Color(0.7f, 1f, 0.7f, 0.6f), true);
 
                 // The wall shock reads as a ring biting INTO the
                 // surface, not a painted disc.
@@ -15079,7 +15172,7 @@ public abstract class ConsoleAssetPages
                 // camera fade like every other surface here, so a
                 // fleck that lands near your face dims instead of
                 // flashing a green square at it.
-                fleckMat[i] = FinaleTransparentMaterial(new Color(1f, 1f, 0.9f, 0.95f));
+                fleckMat[i] = FinaleTransparentMaterial(new Color(1f, 1f, 0.9f, 0.95f), true);
 
                 if (fleckMat[i] != null)
                     SetFxMaterial(fleckRenderer, fleckMat[i]);
@@ -15111,7 +15204,7 @@ public abstract class ConsoleAssetPages
 
         if (afterRenderer != null)
         {
-            afterMat = FinaleTransparentMaterial(new Color(0.6f, 1f, 0.6f, 0.55f));
+            afterMat = FinaleTransparentMaterial(new Color(0.6f, 1f, 0.6f, 0.55f), true);
 
             if (afterMat != null)
                 SetFxMaterial(afterRenderer, afterMat);
@@ -15123,6 +15216,9 @@ public abstract class ConsoleAssetPages
         }
 
         TrackBfg10kFx(beam);
+
+        if (flash != null)
+            TrackBfg10kFx(flash);
 
         if (flare != null)
             TrackBfg10kFx(flare);
@@ -15155,6 +15251,7 @@ public abstract class ConsoleAssetPages
                 // The boil: noise racing from muzzle to wall frame
                 // by frame - the energy never sits still.
                 Bfg10kBoil(sheathMat, Bfg10kStripFrames());
+                Bfg10kScroll(sheathMat, 0.9f);
 
                 beam.transform.position = from + span * 0.5f;
                 beam.transform.rotation = Quaternion.LookRotation(span / length);
@@ -15181,6 +15278,7 @@ public abstract class ConsoleAssetPages
                 if (innerMat != null)
                 {
                     Bfg10kBoil(innerMat, Bfg10kStripFrames(), 2);
+                    Bfg10kScroll(innerMat, 2f);
                     Bfg10kFadeSheath(innerMat, from, to,
                             Bfg10kShotGlow * 0.6f * crackle, 0.6f);
                 }
@@ -15276,6 +15374,36 @@ public abstract class ConsoleAssetPages
                     // burns.
                     beamLight.intensity =
                             (2.5f + 1.5f * Mathf.PerlinNoise(Time.time * 26f, 7.4f)) * Bfg10kScale;
+                }
+
+                if (flash != null)
+                {
+                    // Swell hard, coast, and be gone: a quarter of
+                    // a second of white-hot muzzle bloom, then the
+                    // beam owns the frame on its own.
+                    float fage = (Time.time - born) / 0.28f;
+
+                    if (fage >= 1f)
+                    {
+                        Object.Destroy(flash);
+                        flash    = null;
+                        flashMat = null;
+                    }
+                    else
+                    {
+                        float ease = 1f - (1f - fage) * (1f - fage);
+                        float size = Mathf.Lerp(
+                                Bfg10kShotGlow * 1.4f, Bfg10kShotGlow * 5.5f, ease);
+
+                        flash.transform.localScale = Vector3.one * size;
+
+                        if (flashMat != null)
+                        {
+                            Bfg10kFadeSheath(flashMat, from, from,
+                                    flash.transform.lossyScale.x * 0.5f,
+                                    0.95f * (1f - fage));
+                        }
+                    }
                 }
 
                 if (ring != null)
